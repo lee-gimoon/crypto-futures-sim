@@ -3,7 +3,7 @@
 > 이 파일은 이 프로젝트에서 작업하는 모든 AI 에이전트(메인 에이전트 및 `/teamwork` 병렬 워커)가 자동으로 읽고 따르는 공통 규칙입니다.
 
 ## 1. 프로젝트 개요
-- 프로젝트명: **NovaFutures** (Binance USDT-M Futures 기반 모의 선물 코인 거래소)
+- 프로젝트명: **CryptoFutures Sim** (`crypto-futures-sim`, Binance USDT-M Futures 기반 모의 선물 코인 거래소)
 - 핵심 목표: `BTCUSDT` · `ETHUSDT` · `SOLUSDT` 실시간 시세 기반 모의 선물 거래(시장가 · 지정가 · TP/SL · 격리/교차 마진 · 단방향 포지션 · 실시간 강제청산 · Maker/Taker 수수료), 포트폴리오 통계 및 전체 수익률 리더보드 제공
 
 ## 2. 기술 스택

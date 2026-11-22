@@ -1,0 +1,15 @@
+node_modules/
+**/dist/
+.env
+apps/server/.env
+apps/server/prisma/*.db
+apps/server/prisma/*.db-journal
+apps/server/prisma/*.db-shm
+apps/server/prisma/*.db-wal
+playwright-report/
+test-results/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
+agentic-webdev-playbook.html

@@ -1,0 +1,33 @@
+{
+  "name": "crypto-futures-sim",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,green \"npm run dev -w @crypto-futures-sim/server\" \"npm run dev -w @crypto-futures-sim/web\"",
+    "lint": "eslint .",
+    "typecheck": "npm run typecheck -w @crypto-futures-sim/shared && npm run typecheck -w @crypto-futures-sim/server && npm run typecheck -w @crypto-futures-sim/web",
+    "build": "npm run build -w @crypto-futures-sim/shared && npm run build -w @crypto-futures-sim/server && npm run build -w @crypto-futures-sim/web",
+    "test": "npm run test -w @crypto-futures-sim/shared && npm run test -w @crypto-futures-sim/server && npm run test -w @crypto-futures-sim/web",
+    "test:e2e": "playwright test",
+    "test:regression": "npm run lint && npm run typecheck && npm run build && npm test && npm run test:e2e",
+    "db:generate": "npm run db:generate -w @crypto-futures-sim/server",
+    "db:push": "npm run db:push -w @crypto-futures-sim/server"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.0",
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.0",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.25.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.20",
+    "globals": "^16.0.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.0",
+    "vitest": "^3.1.2"
+  }
+}

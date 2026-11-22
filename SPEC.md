@@ -1,6 +1,6 @@
-# NovaFutures — Technical Specification (SSOT)
+# CryptoFutures Sim (`crypto-futures-sim`) — Technical Specification (SSOT)
 
-> 본 문서는 **NovaFutures** 모의 선물 코인 거래소 프로젝트의 단일 진실 공급원(Single Source of Truth)입니다.  
+> 본 문서는 **CryptoFutures Sim** 모의 선물 코인 거래소 프로젝트의 단일 진실 공급원(Single Source of Truth)입니다.  
 > STEP 3(공통 뼈대), STEP 4(`/teamwork` 병렬 구현), STEP 5(`/browser` 검증)의 모든 구현과 테스트는 본 문서를 기준으로 수행합니다.
 
 ---
@@ -58,7 +58,7 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
 
 ### 2.2 모노레포 폴더 구조
 ```text
-web-project/
+crypto-futures-sim/
 ├── GEMINI.md
 ├── SPEC.md
 ├── package.json                     # npm workspaces: ["packages/*", "apps/*"]
@@ -157,11 +157,11 @@ web-project/
 ```json
 {
   "scripts": {
-    "dev": "concurrently \"npm run dev -w @novafutures/server\" \"npm run dev -w @novafutures/web\"",
+    "dev": "concurrently \"npm run dev -w @crypto-futures-sim/server\" \"npm run dev -w @crypto-futures-sim/web\"",
     "lint": "eslint .",
-    "typecheck": "npm run typecheck -w @novafutures/shared && npm run typecheck -w @novafutures/server && npm run typecheck -w @novafutures/web",
-    "build": "npm run build -w @novafutures/shared && npm run build -w @novafutures/server && npm run build -w @novafutures/web",
-    "test": "npm run test -w @novafutures/shared && npm run test -w @novafutures/server && npm run test -w @novafutures/web",
+    "typecheck": "npm run typecheck -w @crypto-futures-sim/shared && npm run typecheck -w @crypto-futures-sim/server && npm run typecheck -w @crypto-futures-sim/web",
+    "build": "npm run build -w @crypto-futures-sim/shared && npm run build -w @crypto-futures-sim/server && npm run build -w @crypto-futures-sim/web",
+    "test": "npm run test -w @crypto-futures-sim/shared && npm run test -w @crypto-futures-sim/server && npm run test -w @crypto-futures-sim/web",
     "test:e2e": "playwright test",
     "test:regression": "npm run lint && npm run typecheck && npm run build && npm test && npm run test:e2e"
   }

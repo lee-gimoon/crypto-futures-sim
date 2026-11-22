@@ -1,0 +1,126 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id             String                 @id @default(cuid())
+  email          String                 @unique
+  nickname       String                 @unique
+  passwordHash   String
+  walletBalance  Float                  @default(10000)
+  initialBalance Float                  @default(10000)
+  resetCount     Int                    @default(0)
+  lastResetAt    DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  preferences    UserSymbolPreference[]
+  positions      Position[]
+  orders         Order[]
+  trades         Trade[]
+  ledgerEntries  LedgerEntry[]
+}
+
+model UserSymbolPreference {
+  id         String   @id @default(cuid())
+  userId     String
+  symbol     String
+  leverage   Int      @default(10)
+  marginMode String   @default("ISOLATED") // ISOLATED | CROSS
+  updatedAt  DateTime @updatedAt
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol])
+}
+
+model Position {
+  id              String   @id @default(cuid())
+  userId          String
+  symbol          String
+  side            String   // LONG | SHORT
+  marginMode      String   // ISOLATED | CROSS
+  leverage        Int
+  quantity        Float
+  entryPrice      Float
+  isolatedMargin  Float    @default(0)
+  takeProfitPrice Float?
+  stopLossPrice   Float?
+  openedAt        DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol])
+  @@index([symbol])
+}
+
+model Order {
+  id              String    @id @default(cuid())
+  userId          String
+  symbol          String
+  side            String    // BUY | SELL
+  type            String    // MARKET | LIMIT | TAKE_PROFIT_MARKET | STOP_MARKET
+  marginMode      String    // ISOLATED | CROSS
+  leverage        Int
+  price           Float?
+  triggerPrice    Float?
+  quantity        Float
+  filledQuantity  Float     @default(0)
+  avgFillPrice    Float?
+  reduceOnly      Boolean   @default(false)
+  lockedMargin    Float     @default(0)
+  takeProfitPrice Float?
+  stopLossPrice   Float?
+  status          String    // OPEN | FILLED | CANCELED | TRIGGERED | LIQUIDATED | REJECTED
+  rejectReason    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  filledAt        DateTime?
+
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([symbol, status])
+}
+
+model Trade {
+  id           String   @id @default(cuid())
+  userId       String
+  orderId      String?
+  symbol       String
+  side         String   // BUY | SELL
+  positionSide String   // LONG | SHORT
+  action       String   // OPEN | ADD | PARTIAL_CLOSE | CLOSE | LIQUIDATION
+  price        Float
+  quantity     Float
+  notional     Float
+  fee          Float
+  feeRole      String   // MAKER | TAKER | LIQUIDATION
+  realizedPnl  Float    @default(0)
+  createdAt    DateTime @default(now())
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model LedgerEntry {
+  id           String   @id @default(cuid())
+  userId       String
+  type         String   // INITIAL_SEED | REALIZED_PNL | FEE | LIQUIDATION | RESET
+  amount       Float
+  balanceAfter Float
+  symbol       String?
+  note         String?
+  createdAt    DateTime @default(now())
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
