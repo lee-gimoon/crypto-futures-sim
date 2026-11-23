@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { PrismaClient } from '@prisma/client';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
@@ -7,24 +8,97 @@ import { ZodError } from 'zod';
 import {
   SYMBOLS,
   type ApiErrorResponse,
-  type FeedSource,
   type HealthResponse,
 } from '@crypto-futures-sim/shared';
+import { registerAuthRoutes } from './auth/routes.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { getPrisma } from './db/prisma.js';
+import { LiquidationMonitor } from './engine/liquidation-monitor.js';
+import { TradingEngine } from './engine/trading-engine.js';
+import { UserLock } from './engine/user-lock.js';
 import { AppError } from './errors.js';
+import { MarketHub } from './market/market-hub.js';
+import { registerAccountRoutes } from './routes/account.js';
+import { registerLeaderboardRoutes } from './routes/leaderboard.js';
+import { registerMarketRoutes } from './routes/market.js';
+import { registerOrderRoutes } from './routes/orders.js';
+import { registerPositionRoutes } from './routes/positions.js';
+import { WsServer } from './ws/ws-server.js';
 
 export interface BuildAppOptions {
   config?: AppConfig;
   logger?: boolean;
+  prisma?: PrismaClient;
+  marketHub?: MarketHub;
+  startFeed?: boolean;
 }
 
-export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
+export interface ServerServices {
+  prisma: PrismaClient;
+  marketHub: MarketHub;
+  userLock: UserLock;
+  tradingEngine: TradingEngine;
+  liquidationMonitor: LiquidationMonitor;
+  wsServer: WsServer;
+}
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    services: ServerServices;
+  }
+}
+
+interface ZodLikeIssue {
+  message?: unknown;
+}
+
+interface ZodLikeError {
+  issues: ZodLikeIssue[];
+}
+
+function isZodError(err: unknown): err is ZodLikeError {
+  if (err instanceof ZodError) {
+    return true;
+  }
+  if (
+    err instanceof Error &&
+    err.name === 'ZodError' &&
+    'issues' in err &&
+    Array.isArray((err as { issues?: unknown }).issues)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBadRequestError(err: unknown): boolean {
+  if (err instanceof SyntaxError) {
+    return true;
+  }
+  if (typeof err === 'object' && err !== null && 'statusCode' in err) {
+    const statusCode = (err as { statusCode?: unknown }).statusCode;
+    if (
+      typeof statusCode === 'number' &&
+      statusCode >= 400 &&
+      statusCode < 500
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function buildApp(
+  options: BuildAppOptions = {},
+): Promise<FastifyInstance> {
   const config = options.config ?? loadConfig();
   const startedAt = Date.now();
 
   const app = Fastify({
     logger: options.logger ?? config.NODE_ENV === 'development',
   });
+
+  app.decorateRequest('userId', null);
 
   await app.register(cors, {
     origin: config.CLIENT_ORIGIN,
@@ -55,12 +129,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return reply.status(err.statusCode).send(payload);
     }
 
-    if (err instanceof ZodError) {
+    if (isZodError(err)) {
+      const firstIssue = err.issues[0];
+      const firstMessage =
+        firstIssue && typeof firstIssue.message === 'string'
+          ? firstIssue.message
+          : undefined;
       const payload: ApiErrorResponse = {
         error: {
           code: 'VALIDATION_ERROR',
-          message: err.issues[0]?.message ?? '입력값이 올바르지 않습니다.',
+          message: firstMessage ?? '입력값이 올바르지 않습니다.',
           details: err.issues,
+        },
+      };
+      return reply.status(400).send(payload);
+    }
+
+    if (isBadRequestError(err)) {
+      const payload: ApiErrorResponse = {
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: '요청 JSON 형식이 올바르지 않습니다.',
         },
       };
       return reply.status(400).send(payload);
@@ -76,15 +165,71 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return reply.status(500).send(payload);
   });
 
+  const ownsPrisma = options.prisma === undefined;
+  const prisma = options.prisma ?? getPrisma(config.DATABASE_URL);
+
+  const ownsMarketHub = options.marketHub === undefined;
+  const marketHub =
+    options.marketHub ?? new MarketHub({ mode: config.MARKET_MODE });
+
+  if (options.startFeed !== false && ownsMarketHub) {
+    await marketHub.start();
+  }
+
+  const userLock = new UserLock();
+  const tradingEngine = new TradingEngine({
+    prisma,
+    marketHub,
+    userLock,
+  });
+  const liquidationMonitor = new LiquidationMonitor({
+    prisma,
+    marketHub,
+    userLock,
+  });
+  const wsServer = new WsServer(app, marketHub, tradingEngine);
+
+  tradingEngine.setNotifier(wsServer);
+  liquidationMonitor.setNotifier(wsServer);
+
+  app.decorate('services', {
+    prisma,
+    marketHub,
+    userLock,
+    tradingEngine,
+    liquidationMonitor,
+    wsServer,
+  });
+
   app.get('/api/health', async (): Promise<HealthResponse> => {
-    const feedSource: FeedSource =
-      config.MARKET_MODE === 'mock' ? 'SIMULATED_FALLBACK' : 'BINANCE_LIVE';
     return {
       ok: true,
-      feedSource,
+      feedSource: marketHub.getFeedSource(),
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       symbols: [...SYMBOLS],
     };
+  });
+
+  registerAuthRoutes(app, { prisma, tradingEngine });
+  registerMarketRoutes(app, marketHub);
+  registerAccountRoutes(app, { prisma, tradingEngine });
+  registerOrderRoutes(app, { prisma, tradingEngine });
+  registerPositionRoutes(app, { prisma, tradingEngine });
+  registerLeaderboardRoutes(app, tradingEngine);
+  wsServer.register();
+
+  liquidationMonitor.start();
+
+  app.addHook('onClose', async () => {
+    liquidationMonitor.stop();
+    wsServer.stop();
+    if (ownsMarketHub) {
+      await marketHub.stop();
+    }
+    await liquidationMonitor.waitForPending();
+    if (ownsPrisma) {
+      await prisma.$disconnect();
+    }
   });
 
   return app;

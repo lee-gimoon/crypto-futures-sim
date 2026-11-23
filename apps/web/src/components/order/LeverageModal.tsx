@@ -1,0 +1,142 @@
+import { useEffect, useState } from 'react';
+import { MAX_LEVERAGE, MIN_LEVERAGE, type SymbolCode } from '@crypto-futures-sim/shared';
+import { X } from 'lucide-react';
+
+interface LeverageModalProps {
+  isOpen: boolean;
+  symbol: SymbolCode;
+  currentLeverage: number;
+  isSubmitting: boolean;
+  errorMessage: string | null;
+  onConfirm: (leverage: number) => Promise<void>;
+  onClose: () => void;
+}
+
+const PRESET_LEVERAGES = [1, 5, 10, 20, 50, 100];
+
+export function LeverageModal({
+  isOpen,
+  symbol,
+  currentLeverage,
+  isSubmitting,
+  errorMessage,
+  onConfirm,
+  onClose,
+}: LeverageModalProps) {
+  const [value, setValue] = useState<number>(currentLeverage);
+
+  useEffect(() => {
+    if (isOpen) {
+      setValue(currentLeverage);
+    }
+  }, [isOpen, currentLeverage]);
+
+  if (!isOpen) return null;
+
+  const clamped = Math.min(
+    MAX_LEVERAGE,
+    Math.max(MIN_LEVERAGE, Math.round(Number.isFinite(value) ? value : MIN_LEVERAGE)),
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div
+        data-testid="leverage-modal"
+        className="w-full max-w-sm rounded-xl border border-[#2B3139] bg-[#161A1E] p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-[#2B3139] pb-3">
+          <h3 className="text-sm font-semibold text-[#EAECEF]">
+            {symbol} 레버리지 설정 (Leverage)
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="닫기"
+            className="rounded p-1 text-[#848E9C] transition hover:bg-[#1E2329] hover:text-[#EAECEF]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-4">
+          <div>
+            <label
+              htmlFor="leverage-number-input"
+              className="mb-1.5 block text-xs text-[#848E9C]"
+            >
+              레버리지 배율 ({MIN_LEVERAGE}x ~ {MAX_LEVERAGE}x)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="leverage-number-input"
+                type="number"
+                data-testid="leverage-input"
+                min={MIN_LEVERAGE}
+                max={MAX_LEVERAGE}
+                value={value}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setValue(Number.isFinite(next) ? next : MIN_LEVERAGE);
+                }}
+                className="w-full rounded-lg border border-[#2B3139] bg-[#0B0E11] px-3 py-2 text-sm font-semibold text-[#EAECEF] tabular-nums focus:border-[#F0B90B] focus:outline-none"
+              />
+              <span className="text-sm font-bold text-[#F0B90B] tabular-nums">x</span>
+            </div>
+          </div>
+
+          <input
+            type="range"
+            min={MIN_LEVERAGE}
+            max={MAX_LEVERAGE}
+            value={clamped}
+            onChange={(e) => setValue(Number(e.target.value))}
+            className="w-full accent-[#F0B90B]"
+          />
+
+          <div className="grid grid-cols-6 gap-1.5">
+            {PRESET_LEVERAGES.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setValue(preset)}
+                className={`rounded border py-1 text-xs font-medium tabular-nums transition ${
+                  clamped === preset
+                    ? 'border-[#F0B90B] bg-[#F0B90B]/15 text-[#F0B90B]'
+                    : 'border-[#2B3139] bg-[#0B0E11] text-[#848E9C] hover:text-[#EAECEF]'
+                }`}
+              >
+                {preset}x
+              </button>
+            ))}
+          </div>
+
+          {errorMessage && (
+            <p className="rounded-md border border-[#F6465D]/40 bg-[#F6465D]/10 px-3 py-2 text-xs text-[#F6465D]">
+              {errorMessage}
+            </p>
+          )}
+        </div>
+
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSubmitting}
+            className="rounded-lg border border-[#2B3139] bg-[#1E2329] px-4 py-2 text-xs font-medium text-[#EAECEF] transition hover:bg-[#2B3139]"
+          >
+            취소
+          </button>
+          <button
+            type="button"
+            data-testid="leverage-confirm-btn"
+            onClick={() => void onConfirm(clamped)}
+            disabled={isSubmitting}
+            className="rounded-lg bg-[#F0B90B] px-4 py-2 text-xs font-semibold text-[#0B0E11] transition hover:bg-[#F0B90B]/90 disabled:opacity-50"
+          >
+            {isSubmitting ? '저장 중...' : '확인'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

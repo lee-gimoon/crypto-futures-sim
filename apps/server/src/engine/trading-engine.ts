@@ -1,0 +1,1012 @@
+import type { PrismaClient } from '@prisma/client';
+import {
+  DEFAULT_LEVERAGE,
+  DEFAULT_MARGIN_MODE,
+  INITIAL_BALANCE_USDT,
+  MIN_LEVERAGE,
+  SYMBOLS,
+  SYMBOL_SPECS,
+  calculateFee,
+  calculateInitialMargin,
+  calculateOrderLockedMargin,
+  calculateUnrealizedPnl,
+  roundPrice,
+  roundQuantity,
+  roundUsdt,
+  validateTpSlPrices,
+  type AccountSummaryDto,
+  type CancelAllOrdersResponse,
+  type CancelOrderResponse,
+  type ClosePositionResponse,
+  type CreateOrderRequest,
+  type CreateOrderResponse,
+  type EnrichedPositionDto,
+  type LeaderboardResponse,
+  type LeaderboardSortBy,
+  type MarginMode,
+  type PortfolioStatsDto,
+  type PositionSide,
+  type ResetAccountResponse,
+  type SymbolCode,
+  type SymbolPreferenceDto,
+  type UpdatePreferenceRequest,
+  type UpdateTpSlRequest,
+  type UpdateTpSlResponse,
+} from '@crypto-futures-sim/shared';
+import { AppError } from '../errors.js';
+import type { MarketHub } from '../market/market-hub.js';
+import {
+  buildUserSnapshotTx,
+  computeRawFreeMargin,
+  queryLeaderboard,
+  queryPortfolioStats,
+} from './account-queries.js';
+import {
+  clearPositionTpSlOnOrderCancelTx,
+  executeFillTx,
+  syncTpSlOrdersTx,
+} from './fill-executor.js';
+import { settleUserLiquidations } from './liquidation-settlement.js';
+import {
+  toOrderDto,
+  toTradeDto,
+  type AccountSnapshotPayload,
+  type EngineNotifier,
+  type UserEventPayload,
+} from './mappers.js';
+import type { UserLock } from './user-lock.js';
+
+export interface TradingEngineDeps {
+  prisma: PrismaClient;
+  marketHub: MarketHub;
+  userLock: UserLock;
+  notifier?: EngineNotifier;
+}
+
+export class TradingEngine {
+  private readonly prisma: PrismaClient;
+  private readonly marketHub: MarketHub;
+  private readonly userLock: UserLock;
+  private notifier: EngineNotifier | undefined;
+
+  constructor(deps: TradingEngineDeps) {
+    this.prisma = deps.prisma;
+    this.marketHub = deps.marketHub;
+    this.userLock = deps.userLock;
+    this.notifier = deps.notifier;
+  }
+
+  setNotifier(notifier: EngineNotifier): void {
+    this.notifier = notifier;
+  }
+
+  getMarkPrices(): Record<SymbolCode, number> {
+    return this.marketHub.getMarkPrices();
+  }
+
+  async getAccountSnapshot(userId: string): Promise<AccountSnapshotPayload> {
+    const snap = await buildUserSnapshotTx(this.prisma, this.marketHub, userId);
+    return {
+      account: snap.account,
+      positions: snap.positions,
+      openOrders: snap.openOrders,
+    };
+  }
+
+  async getAccountSummary(userId: string): Promise<AccountSummaryDto> {
+    const snap = await buildUserSnapshotTx(this.prisma, this.marketHub, userId);
+    return snap.account;
+  }
+
+  async getPositions(userId: string): Promise<EnrichedPositionDto[]> {
+    const snap = await buildUserSnapshotTx(this.prisma, this.marketHub, userId);
+    return snap.positions;
+  }
+
+  async getPreferences(userId: string): Promise<SymbolPreferenceDto[]> {
+    const rows = await this.prisma.userSymbolPreference.findMany({
+      where: { userId },
+    });
+    const bySymbol = new Map(rows.map((r) => [r.symbol, r]));
+    return SYMBOLS.map((symbol) => {
+      const existing = bySymbol.get(symbol);
+      return {
+        symbol,
+        leverage: existing?.leverage ?? DEFAULT_LEVERAGE,
+        marginMode: (existing?.marginMode as MarginMode | undefined) ?? DEFAULT_MARGIN_MODE,
+      };
+    });
+  }
+
+  async updatePreference(
+    userId: string,
+    input: UpdatePreferenceRequest,
+  ): Promise<SymbolPreferenceDto> {
+    const spec = SYMBOL_SPECS[input.symbol];
+    if (
+      input.leverage !== undefined &&
+      (input.leverage < MIN_LEVERAGE || input.leverage > spec.maxLeverage)
+    ) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        `레버리지는 ${MIN_LEVERAGE}x ~ ${spec.maxLeverage}x 사이여야 합니다.`,
+      );
+    }
+
+    const res = await this.userLock.withLock(userId, async () => {
+      const preLiq = await settleUserLiquidations(
+        this.prisma,
+        this.marketHub,
+        userId,
+        input.symbol,
+      );
+      try {
+        const preference = await this.prisma.$transaction(async (tx) => {
+          const existingPos = await tx.position.findUnique({
+            where: { userId_symbol: { userId, symbol: input.symbol } },
+          });
+          const currentPref = await tx.userSymbolPreference.findUnique({
+            where: { userId_symbol: { userId, symbol: input.symbol } },
+          });
+
+          const currentMode =
+            (currentPref?.marginMode as MarginMode | undefined) ??
+            DEFAULT_MARGIN_MODE;
+
+          if (
+            existingPos &&
+            input.marginMode !== undefined &&
+            input.marginMode !== existingPos.marginMode
+          ) {
+            throw new AppError(
+              409,
+              'POSITION_EXISTS',
+              '보유 중인 포지션이 있을 때는 마진 모드를 변경할 수 없습니다.',
+            );
+          }
+
+          const nextLeverage =
+            input.leverage ?? currentPref?.leverage ?? DEFAULT_LEVERAGE;
+          const nextMarginMode = input.marginMode ?? currentMode;
+
+          const saved = await tx.userSymbolPreference.upsert({
+            where: { userId_symbol: { userId, symbol: input.symbol } },
+            create: {
+              userId,
+              symbol: input.symbol,
+              leverage: nextLeverage,
+              marginMode: nextMarginMode,
+            },
+            update: {
+              leverage: nextLeverage,
+              marginMode: nextMarginMode,
+            },
+          });
+
+          return {
+            symbol: saved.symbol as SymbolCode,
+            leverage: saved.leverage,
+            marginMode: saved.marginMode as MarginMode,
+          };
+        });
+        return {
+          error: null as unknown,
+          preference,
+          snapshot: preLiq.snapshot,
+          events: preLiq.events,
+        };
+      } catch (err) {
+        return {
+          error: err,
+          preference: null,
+          snapshot: preLiq.snapshot,
+          events: preLiq.events,
+        };
+      }
+    });
+
+    if (res.snapshot) {
+      this.notifier?.notifyAccountUpdate(userId, res.snapshot);
+    }
+    for (const ev of res.events) {
+      this.notifier?.notifyUserEvent(userId, ev);
+    }
+    if (res.error !== null) {
+      throw res.error;
+    }
+    return res.preference!;
+  }
+
+  async resetAccount(userId: string): Promise<ResetAccountResponse> {
+    const result = await this.userLock.withLock(userId, async () => {
+      return this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) {
+          throw new AppError(401, 'UNAUTHORIZED', '유효하지 않은 사용자 세션입니다.');
+        }
+
+        const [latestTrade, latestLedger] = await Promise.all([
+          tx.trade.findFirst({
+            where: { userId },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { createdAt: true },
+          }),
+          tx.ledgerEntry.findFirst({
+            where: { userId },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { createdAt: true },
+          }),
+        ]);
+
+        const maxPrevMs = Math.max(
+          user.lastResetAt?.getTime() ?? 0,
+          latestTrade?.createdAt.getTime() ?? 0,
+          latestLedger?.createdAt.getTime() ?? 0,
+        );
+        const resetAt = new Date(
+          Math.max(Date.now(), maxPrevMs > 0 ? maxPrevMs + 1 : 0),
+        );
+
+        await tx.position.deleteMany({ where: { userId } });
+        await tx.order.updateMany({
+          where: { userId, status: 'OPEN' },
+          data: { status: 'CANCELED', lockedMargin: 0 },
+        });
+
+        const updatedUser = await tx.user.update({
+          where: { id: userId },
+          data: {
+            walletBalance: INITIAL_BALANCE_USDT,
+            initialBalance: INITIAL_BALANCE_USDT,
+            resetCount: { increment: 1 },
+            lastResetAt: resetAt,
+          },
+        });
+
+        await tx.ledgerEntry.create({
+          data: {
+            userId,
+            type: 'RESET',
+            amount: roundUsdt(INITIAL_BALANCE_USDT - user.walletBalance),
+            balanceAfter: INITIAL_BALANCE_USDT,
+            symbol: null,
+            note: '계좌 초기화 (10,000 USDT)',
+            createdAt: resetAt,
+          },
+        });
+
+        const snapshot = await buildUserSnapshotTx(tx, this.marketHub, userId);
+        return { snapshot, resetCount: updatedUser.resetCount };
+      });
+    });
+
+    this.notifier?.notifyAccountUpdate(userId, {
+      account: result.snapshot.account,
+      positions: result.snapshot.positions,
+      openOrders: result.snapshot.openOrders,
+    });
+
+    return {
+      account: result.snapshot.account,
+      resetCount: result.resetCount,
+    };
+  }
+
+  async getPortfolioStats(userId: string): Promise<PortfolioStatsDto> {
+    return queryPortfolioStats(this.prisma, this.marketHub, userId);
+  }
+
+  async getLeaderboard(
+    sortBy: LeaderboardSortBy,
+    limit: number,
+    currentUserId: string | null,
+  ): Promise<LeaderboardResponse> {
+    return queryLeaderboard(
+      this.prisma,
+      this.marketHub,
+      sortBy,
+      limit,
+      currentUserId,
+    );
+  }
+
+  async placeOrder(
+    userId: string,
+    input: CreateOrderRequest,
+  ): Promise<CreateOrderResponse> {
+    const spec = SYMBOL_SPECS[input.symbol];
+    const reduceOnly = input.reduceOnly ?? false;
+    const tp = input.takeProfitPrice ?? null;
+    const sl = input.stopLossPrice ?? null;
+
+    if (input.leverage < MIN_LEVERAGE || input.leverage > spec.maxLeverage) {
+      throw new AppError(
+        400,
+        'INVALID_ORDER',
+        `레버리지는 ${MIN_LEVERAGE}x ~ ${spec.maxLeverage}x 사이여야 합니다.`,
+      );
+    }
+
+    if (input.quantity < spec.minQty) {
+      throw new AppError(
+        400,
+        'INVALID_ORDER',
+        `최소 주문 수량은 ${spec.minQty}입니다.`,
+      );
+    }
+
+    if (Math.abs(input.quantity - roundQuantity(input.symbol, input.quantity)) > 1e-9) {
+      throw new AppError(
+        400,
+        'INVALID_ORDER',
+        `주문 수량은 수량 단위(${spec.stepSize})에 맞아야 합니다.`,
+      );
+    }
+
+    if (input.type === 'LIMIT') {
+      if (input.price === undefined) {
+        throw new AppError(400, 'INVALID_ORDER', '지정가 주문에는 가격이 필수입니다.');
+      }
+      if (Math.abs(input.price - roundPrice(input.symbol, input.price)) > 1e-9) {
+        throw new AppError(
+          400,
+          'INVALID_ORDER',
+          `주문 가격은 호가 단위(${spec.tickSize})에 맞아야 합니다.`,
+        );
+      }
+    }
+
+    const res = await this.userLock.withLock(userId, async () => {
+      const preLiq = await settleUserLiquidations(
+        this.prisma,
+        this.marketHub,
+        userId,
+        input.symbol,
+      );
+      try {
+        const markPrice = this.marketHub.getMarkPrice(input.symbol);
+        const isMarketable =
+          input.type === 'MARKET' ||
+          (input.type === 'LIMIT' &&
+            ((input.side === 'BUY' && input.price! >= markPrice) ||
+              (input.side === 'SELL' && input.price! <= markPrice)));
+        const refPrice = isMarketable ? markPrice : input.price!;
+
+        if (!reduceOnly && refPrice * input.quantity < spec.minNotional) {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            `최소 주문 명목가는 ${spec.minNotional} USDT입니다.`,
+          );
+        }
+
+        const snapshot = await buildUserSnapshotTx(
+          this.prisma,
+          this.marketHub,
+          userId,
+        );
+        const existingPos = await this.prisma.position.findUnique({
+          where: { userId_symbol: { userId, symbol: input.symbol } },
+        });
+
+        const intendedSide: PositionSide =
+          input.side === 'BUY' ? 'LONG' : 'SHORT';
+
+        if (reduceOnly) {
+          if (!existingPos || existingPos.side === intendedSide) {
+            throw new AppError(
+              400,
+              'INVALID_ORDER',
+              'reduceOnly 주문은 반대 방향의 보유 포지션이 있을 때만 가능합니다.',
+            );
+          }
+          if (input.quantity > existingPos.quantity + 1e-9) {
+            throw new AppError(
+              400,
+              'INVALID_ORDER',
+              'reduceOnly 주문 수량은 보유 포지션 수량을 초과할 수 없습니다.',
+            );
+          }
+          if (tp !== null || sl !== null) {
+            throw new AppError(
+              400,
+              'INVALID_ORDER',
+              'reduceOnly 주문에는 TP/SL을 설정할 수 없습니다.',
+            );
+          }
+        }
+
+        if (tp !== null || sl !== null) {
+          if (
+            (tp !== null &&
+              Math.abs(tp - roundPrice(input.symbol, tp)) > 1e-9) ||
+            (sl !== null && Math.abs(sl - roundPrice(input.symbol, sl)) > 1e-9)
+          ) {
+            throw new AppError(
+              400,
+              'INVALID_TPSL',
+              `TP/SL 가격은 호가 단위(${spec.tickSize})에 맞아야 합니다.`,
+            );
+          }
+          const tpslRef = isMarketable
+            ? roundPrice(input.symbol, markPrice)
+            : input.price!;
+          const check = validateTpSlPrices(intendedSide, tpslRef, tp, sl);
+          if (!check.valid) {
+            throw new AppError(400, 'INVALID_TPSL', check.reason);
+          }
+        }
+
+        const effectiveLeverage =
+          existingPos && existingPos.side === intendedSide
+            ? existingPos.leverage
+            : input.leverage;
+        const effectiveMarginMode: MarginMode =
+          existingPos && existingPos.side === intendedSide
+            ? (existingPos.marginMode as MarginMode)
+            : input.marginMode;
+
+        // Branch 1: Resting LIMIT order
+        if (!isMarketable) {
+          const limitPrice = input.price!;
+          const lockedMargin = calculateOrderLockedMargin(
+            limitPrice,
+            input.quantity,
+            effectiveLeverage,
+            reduceOnly,
+          );
+
+          if (
+            !reduceOnly &&
+            snapshot.account.availableBalance + 1e-9 < lockedMargin
+          ) {
+            throw new AppError(
+              400,
+              'INSUFFICIENT_MARGIN',
+              '가용 증거금이 부족합니다.',
+            );
+          }
+
+          const order = await this.prisma.order.create({
+            data: {
+              userId,
+              symbol: input.symbol,
+              side: input.side,
+              type: 'LIMIT',
+              marginMode: effectiveMarginMode,
+              leverage: effectiveLeverage,
+              price: limitPrice,
+              triggerPrice: null,
+              quantity: input.quantity,
+              filledQuantity: 0,
+              avgFillPrice: null,
+              reduceOnly,
+              lockedMargin,
+              takeProfitPrice: tp,
+              stopLossPrice: sl,
+              status: 'OPEN',
+            },
+          });
+
+          const updatedSnap = await buildUserSnapshotTx(
+            this.prisma,
+            this.marketHub,
+            userId,
+          );
+          const existingEnriched =
+            updatedSnap.positions.find((p) => p.symbol === input.symbol) ??
+            null;
+
+          return {
+            error: null as unknown,
+            response: {
+              order: toOrderDto(order),
+              position: existingEnriched,
+              trade: null,
+              account: updatedSnap.account,
+            } satisfies CreateOrderResponse,
+            snapshot: {
+              account: updatedSnap.account,
+              positions: updatedSnap.positions,
+              openOrders: updatedSnap.openOrders,
+            },
+            events: preLiq.events,
+          };
+        }
+
+        // Branch 2: Immediate MARKET or Marketable LIMIT fill at markPrice (TAKER)
+        const fillPrice = roundPrice(input.symbol, markPrice);
+
+        if (!reduceOnly) {
+          if (!existingPos || existingPos.side === intendedSide) {
+            const reqMargin = roundUsdt(
+              calculateInitialMargin(
+                fillPrice,
+                input.quantity,
+                effectiveLeverage,
+              ) + calculateFee(fillPrice, input.quantity, 'TAKER'),
+            );
+            if (snapshot.account.availableBalance + 1e-9 < reqMargin) {
+              throw new AppError(
+                400,
+                'INSUFFICIENT_MARGIN',
+                '가용 증거금이 부족합니다.',
+              );
+            }
+          } else if (input.quantity > existingPos.quantity + 1e-9) {
+            const closeQty = existingPos.quantity;
+            const remQty = roundQuantity(
+              input.symbol,
+              input.quantity - closeQty,
+            );
+            const closePnl = calculateUnrealizedPnl(
+              existingPos.side as PositionSide,
+              existingPos.entryPrice,
+              fillPrice,
+              closeQty,
+            );
+            const closeFee = calculateFee(fillPrice, closeQty, 'TAKER');
+            const releasedMargin =
+              existingPos.marginMode === 'ISOLATED'
+                ? existingPos.isolatedMargin
+                : calculateInitialMargin(
+                    existingPos.entryPrice,
+                    closeQty,
+                    existingPos.leverage,
+                  );
+            const rawFreeMargin = computeRawFreeMargin(snapshot);
+            const existingEnriched = snapshot.positions.find(
+              (p) => p.symbol === input.symbol,
+            );
+            const existingCrossUPnL =
+              existingPos.marginMode === 'CROSS'
+                ? (existingEnriched?.unrealizedPnl ?? 0)
+                : 0;
+            const postCloseAvailable =
+              rawFreeMargin +
+              releasedMargin +
+              closePnl -
+              existingCrossUPnL -
+              closeFee;
+            const remReq = roundUsdt(
+              calculateInitialMargin(fillPrice, remQty, input.leverage) +
+                calculateFee(fillPrice, remQty, 'TAKER'),
+            );
+            if (postCloseAvailable + 1e-9 < remReq) {
+              throw new AppError(
+                400,
+                'INSUFFICIENT_MARGIN',
+                '가용 증거금이 부족합니다.',
+              );
+            }
+          }
+        }
+
+        const now = new Date();
+        const txResult = await this.prisma.$transaction(async (tx) => {
+          const order = await tx.order.create({
+            data: {
+              userId,
+              symbol: input.symbol,
+              side: input.side,
+              type: input.type,
+              marginMode: effectiveMarginMode,
+              leverage: effectiveLeverage,
+              price: input.type === 'LIMIT' ? input.price! : null,
+              triggerPrice: null,
+              quantity: input.quantity,
+              filledQuantity: input.quantity,
+              avgFillPrice: fillPrice,
+              reduceOnly,
+              lockedMargin: 0,
+              takeProfitPrice: tp,
+              stopLossPrice: sl,
+              status: 'FILLED',
+              filledAt: now,
+            },
+          });
+
+          const fill = await executeFillTx(tx, {
+            userId,
+            orderId: order.id,
+            symbol: input.symbol,
+            side: input.side,
+            marginMode: effectiveMarginMode,
+            leverage: effectiveLeverage,
+            execQty: input.quantity,
+            fillPrice,
+            feeRole: 'TAKER',
+            reduceOnly,
+            takeProfitPrice: tp,
+            stopLossPrice: sl,
+          });
+
+          const updatedSnap = await buildUserSnapshotTx(
+            tx,
+            this.marketHub,
+            userId,
+          );
+          return { order, fill, updatedSnap };
+        });
+
+        const enrichedPos =
+          txResult.updatedSnap.positions.find(
+            (p) => p.symbol === input.symbol,
+          ) ?? null;
+
+        const filledEvent: UserEventPayload = {
+          eventType: 'ORDER_FILLED',
+          title: '주문 체결 완료',
+          message: `${input.symbol} ${input.side} ${input.quantity} @ ${fillPrice}`,
+          symbol: input.symbol,
+          ...(txResult.fill.realizedPnl !== 0
+            ? { pnl: txResult.fill.realizedPnl }
+            : {}),
+        };
+
+        return {
+          error: null as unknown,
+          response: {
+            order: toOrderDto(txResult.order),
+            position: enrichedPos,
+            trade: toTradeDto(txResult.fill.trade),
+            account: txResult.updatedSnap.account,
+          } satisfies CreateOrderResponse,
+          snapshot: {
+            account: txResult.updatedSnap.account,
+            positions: txResult.updatedSnap.positions,
+            openOrders: txResult.updatedSnap.openOrders,
+          },
+          events: [...preLiq.events, filledEvent],
+        };
+      } catch (err) {
+        return {
+          error: err,
+          response: null,
+          snapshot: preLiq.snapshot,
+          events: preLiq.events,
+        };
+      }
+    });
+
+    if (res.snapshot) {
+      this.notifier?.notifyAccountUpdate(userId, res.snapshot);
+    }
+    for (const ev of res.events) {
+      this.notifier?.notifyUserEvent(userId, ev);
+    }
+    if (res.error !== null) {
+      throw res.error;
+    }
+
+    return res.response!;
+  }
+
+  async cancelOrder(
+    userId: string,
+    orderId: string,
+  ): Promise<CancelOrderResponse> {
+    const res = await this.userLock.withLock(userId, async () => {
+      return this.prisma.$transaction(async (tx) => {
+        const order = await tx.order.findFirst({
+          where: { id: orderId, userId },
+        });
+        if (!order) {
+          throw new AppError(404, 'NOT_FOUND', '주문을 찾을 수 없습니다.');
+        }
+        if (order.status !== 'OPEN') {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            '미체결(OPEN) 상태의 주문만 취소할 수 있습니다.',
+          );
+        }
+
+        const updated = await tx.order.update({
+          where: { id: order.id },
+          data: { status: 'CANCELED', lockedMargin: 0 },
+        });
+
+        await clearPositionTpSlOnOrderCancelTx(tx, [order]);
+        const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);
+        return { order: updated, snap };
+      });
+    });
+
+    this.notifier?.notifyAccountUpdate(userId, {
+      account: res.snap.account,
+      positions: res.snap.positions,
+      openOrders: res.snap.openOrders,
+    });
+
+    return {
+      order: toOrderDto(res.order),
+      account: res.snap.account,
+    };
+  }
+
+  async cancelAllOrders(
+    userId: string,
+    symbol?: SymbolCode,
+  ): Promise<CancelAllOrdersResponse> {
+    const res = await this.userLock.withLock(userId, async () => {
+      return this.prisma.$transaction(async (tx) => {
+        const where = {
+          userId,
+          status: 'OPEN',
+          ...(symbol ? { symbol } : {}),
+        };
+        const openOrders = await tx.order.findMany({ where });
+
+        if (openOrders.length > 0) {
+          await tx.order.updateMany({
+            where,
+            data: { status: 'CANCELED', lockedMargin: 0 },
+          });
+          await clearPositionTpSlOnOrderCancelTx(tx, openOrders);
+        }
+
+        const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);
+        return { canceledCount: openOrders.length, snap };
+      });
+    });
+
+    if (res.canceledCount > 0) {
+      this.notifier?.notifyAccountUpdate(userId, {
+        account: res.snap.account,
+        positions: res.snap.positions,
+        openOrders: res.snap.openOrders,
+      });
+    }
+
+    return {
+      canceledCount: res.canceledCount,
+      account: res.snap.account,
+    };
+  }
+
+  async closePosition(
+    userId: string,
+    symbol: SymbolCode,
+    quantity?: number,
+  ): Promise<ClosePositionResponse> {
+    const spec = SYMBOL_SPECS[symbol];
+
+    const res = await this.userLock.withLock(userId, async () => {
+      const preLiq = await settleUserLiquidations(
+        this.prisma,
+        this.marketHub,
+        userId,
+        symbol,
+      );
+      try {
+        const pos = await this.prisma.position.findUnique({
+          where: { userId_symbol: { userId, symbol } },
+        });
+        if (!pos) {
+          throw new AppError(404, 'NOT_FOUND', '청산할 보유 포지션이 없습니다.');
+        }
+
+        const closeQty = quantity ?? pos.quantity;
+        if (closeQty <= 0) {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            '청산 수량은 0보다 커야 합니다.',
+          );
+        }
+        if (Math.abs(closeQty - roundQuantity(symbol, closeQty)) > 1e-9) {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            `청산 수량은 수량 단위(${spec.stepSize})에 맞아야 합니다.`,
+          );
+        }
+        if (closeQty > pos.quantity + 1e-9) {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            '청산 수량이 보유 포지션 수량을 초과할 수 없습니다.',
+          );
+        }
+
+        const fillPrice = roundPrice(symbol, this.marketHub.getMarkPrice(symbol));
+        const closeSide = pos.side === 'LONG' ? 'SELL' : 'BUY';
+        const now = new Date();
+
+        const txResult = await this.prisma.$transaction(async (tx) => {
+          const order = await tx.order.create({
+            data: {
+              userId,
+              symbol,
+              side: closeSide,
+              type: 'MARKET',
+              marginMode: pos.marginMode,
+              leverage: pos.leverage,
+              price: null,
+              triggerPrice: null,
+              quantity: closeQty,
+              filledQuantity: closeQty,
+              avgFillPrice: fillPrice,
+              reduceOnly: true,
+              lockedMargin: 0,
+              takeProfitPrice: null,
+              stopLossPrice: null,
+              status: 'FILLED',
+              filledAt: now,
+            },
+          });
+
+          const fill = await executeFillTx(tx, {
+            userId,
+            orderId: order.id,
+            symbol,
+            side: closeSide,
+            marginMode: pos.marginMode as MarginMode,
+            leverage: pos.leverage,
+            execQty: closeQty,
+            fillPrice,
+            feeRole: 'TAKER',
+            reduceOnly: true,
+            takeProfitPrice: null,
+            stopLossPrice: null,
+          });
+
+          const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);
+          return { fill, snap };
+        });
+
+        const enrichedPos =
+          txResult.snap.positions.find((p) => p.symbol === symbol) ?? null;
+
+        const closeEvent: UserEventPayload = {
+          eventType: 'ORDER_FILLED',
+          title: '포지션 청산 완료',
+          message: `${symbol} ${pos.side} ${closeQty} 청산 @ ${fillPrice}`,
+          symbol,
+          pnl: txResult.fill.realizedPnl,
+        };
+
+        return {
+          error: null as unknown,
+          response: {
+            position: enrichedPos,
+            trade: toTradeDto(txResult.fill.trade),
+            account: txResult.snap.account,
+          } satisfies ClosePositionResponse,
+          snapshot: {
+            account: txResult.snap.account,
+            positions: txResult.snap.positions,
+            openOrders: txResult.snap.openOrders,
+          },
+          events: [...preLiq.events, closeEvent],
+        };
+      } catch (err) {
+        return {
+          error: err,
+          response: null,
+          snapshot: preLiq.snapshot,
+          events: preLiq.events,
+        };
+      }
+    });
+
+    if (res.snapshot) {
+      this.notifier?.notifyAccountUpdate(userId, res.snapshot);
+    }
+    for (const ev of res.events) {
+      this.notifier?.notifyUserEvent(userId, ev);
+    }
+    if (res.error !== null) {
+      throw res.error;
+    }
+
+    return res.response!;
+  }
+
+  async updatePositionTpSl(
+    userId: string,
+    symbol: SymbolCode,
+    input: UpdateTpSlRequest,
+  ): Promise<UpdateTpSlResponse> {
+    const spec = SYMBOL_SPECS[symbol];
+    const tp = input.takeProfitPrice;
+    const sl = input.stopLossPrice;
+
+    if (
+      (tp !== null && Math.abs(tp - roundPrice(symbol, tp)) > 1e-9) ||
+      (sl !== null && Math.abs(sl - roundPrice(symbol, sl)) > 1e-9)
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_TPSL',
+        `TP/SL 가격은 호가 단위(${spec.tickSize})에 맞아야 합니다.`,
+      );
+    }
+
+    const res = await this.userLock.withLock(userId, async () => {
+      const preLiq = await settleUserLiquidations(
+        this.prisma,
+        this.marketHub,
+        userId,
+        symbol,
+      );
+      try {
+        const pos = await this.prisma.position.findUnique({
+          where: { userId_symbol: { userId, symbol } },
+        });
+        if (!pos) {
+          throw new AppError(404, 'NOT_FOUND', '보유 중인 포지션이 없습니다.');
+        }
+
+        const markPrice = roundPrice(symbol, this.marketHub.getMarkPrice(symbol));
+        const check = validateTpSlPrices(
+          pos.side as PositionSide,
+          markPrice,
+          tp,
+          sl,
+        );
+        if (!check.valid) {
+          throw new AppError(400, 'INVALID_TPSL', check.reason);
+        }
+
+        const updated = await this.prisma.$transaction(async (tx) => {
+          await tx.position.update({
+            where: { id: pos.id },
+            data: { takeProfitPrice: tp, stopLossPrice: sl },
+          });
+
+          await syncTpSlOrdersTx(tx, {
+            userId,
+            symbol,
+            positionSide: pos.side as PositionSide,
+            quantity: pos.quantity,
+            marginMode: pos.marginMode as MarginMode,
+            leverage: pos.leverage,
+            takeProfitPrice: tp,
+            stopLossPrice: sl,
+            createdAt: new Date(),
+          });
+
+          const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);
+          const enriched = snap.positions.find((p) => p.symbol === symbol);
+          if (!enriched) {
+            throw new AppError(404, 'NOT_FOUND', '포지션을 찾을 수 없습니다.');
+          }
+          return { position: enriched, snap };
+        });
+
+        return {
+          error: null as unknown,
+          position: updated.position,
+          snapshot: {
+            account: updated.snap.account,
+            positions: updated.snap.positions,
+            openOrders: updated.snap.openOrders,
+          },
+          events: preLiq.events,
+        };
+      } catch (err) {
+        return {
+          error: err,
+          position: null,
+          snapshot: preLiq.snapshot,
+          events: preLiq.events,
+        };
+      }
+    });
+
+    if (res.snapshot) {
+      this.notifier?.notifyAccountUpdate(userId, res.snapshot);
+    }
+    for (const ev of res.events) {
+      this.notifier?.notifyUserEvent(userId, ev);
+    }
+    if (res.error !== null) {
+      throw res.error;
+    }
+
+    return { position: res.position! };
+  }
+}

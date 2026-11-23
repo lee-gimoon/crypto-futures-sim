@@ -1,0 +1,731 @@
+import WebSocket from 'ws';
+import {
+  KLINE_INTERVALS,
+  SYMBOLS,
+  SYMBOL_SPECS,
+  isKlineInterval,
+  isSymbolCode,
+  type CandleDto,
+  type KlineInterval,
+  type MarketTickerDto,
+  type MarketTradeDto,
+  type OrderBookDto,
+  type OrderBookLevel,
+  type SymbolCode,
+} from '@crypto-futures-sim/shared';
+import {
+  MAX_KLINES_CACHE,
+  MAX_ORDERBOOK_LEVELS,
+  MAX_RECENT_TRADES,
+  TypedEventEmitter,
+  getNextFundingTimeMs,
+  type IMarketFeed,
+  type MarketFeedEventMap,
+  type MarketStateCache,
+} from './types.js';
+
+const BINANCE_REST_BASE = 'https://fapi.binance.com';
+const BINANCE_WS_BASE = 'wss://fstream.binance.com/stream?streams=';
+
+export interface BinanceFeedOptions {
+  restBaseUrl?: string;
+  wsBaseUrl?: string;
+  restTimeoutMs?: number;
+  wsConnectTimeoutMs?: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseStrictFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return value === 0 ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return null;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return null;
+    return n === 0 ? 0 : n;
+  }
+  return null;
+}
+
+function parsePositiveNumber(value: unknown): number | null {
+  const n = parseStrictFiniteNumber(value);
+  return n !== null && n > 0 ? n : null;
+}
+
+function parseNonNegativeNumber(value: unknown): number | null {
+  const n = parseStrictFiniteNumber(value);
+  return n !== null && n >= 0 ? n : null;
+}
+
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  return parseStrictFiniteNumber(value) ?? fallback;
+}
+
+function toPositiveNumber(value: unknown, fallback: number): number {
+  return parsePositiveNumber(value) ?? fallback;
+}
+
+function toNonNegativeNumber(value: unknown, fallback: number): number {
+  return parseNonNegativeNumber(value) ?? fallback;
+}
+
+function pickPositiveNumber(
+  primary: unknown,
+  secondary: unknown,
+  fallback: number,
+): number {
+  return parsePositiveNumber(primary) ?? parsePositiveNumber(secondary) ?? fallback;
+}
+
+function parseOrderBookLevels(raw: unknown, limit = 20): OrderBookLevel[] {
+  if (!Array.isArray(raw)) return [];
+  const result: OrderBookLevel[] = [];
+  for (const item of raw) {
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const price = parsePositiveNumber(item[0]);
+    const qty = parsePositiveNumber(item[1]);
+    if (price !== null && qty !== null) {
+      result.push([price, qty]);
+      if (result.length >= limit) break;
+    }
+  }
+  return result;
+}
+
+function parseRestKlines(raw: unknown): CandleDto[] {
+  if (!Array.isArray(raw)) return [];
+  const candles: CandleDto[] = [];
+  for (const row of raw) {
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const openTimeMs = parsePositiveNumber(row[0]);
+    const open = parsePositiveNumber(row[1]);
+    const high = parsePositiveNumber(row[2]);
+    const low = parsePositiveNumber(row[3]);
+    const close = parsePositiveNumber(row[4]);
+    const volume = parseNonNegativeNumber(row[5]);
+    if (
+      openTimeMs === null ||
+      open === null ||
+      high === null ||
+      low === null ||
+      close === null ||
+      volume === null
+    ) {
+      continue;
+    }
+    const time = Math.floor(openTimeMs / 1000);
+    if (time <= 0) continue;
+    candles.push({
+      time,
+      open,
+      high,
+      low,
+      close,
+      volume,
+    });
+  }
+  return candles;
+}
+
+export class BinanceFeed
+  extends TypedEventEmitter<MarketFeedEventMap>
+  implements IMarketFeed
+{
+  public readonly name = 'binance';
+  private readonly restBaseUrl: string;
+  private readonly wsBaseUrl: string;
+  private readonly restTimeoutMs: number;
+  private readonly wsConnectTimeoutMs: number;
+
+  private ws: WebSocket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private connected = false;
+  private stopped = false;
+  private bootstrapped = false;
+  private cache: MarketStateCache;
+
+  constructor(options: BinanceFeedOptions = {}) {
+    super();
+    this.restBaseUrl = options.restBaseUrl ?? BINANCE_REST_BASE;
+    this.wsBaseUrl = options.wsBaseUrl ?? BINANCE_WS_BASE;
+    this.restTimeoutMs = options.restTimeoutMs ?? 4500;
+    this.wsConnectTimeoutMs = options.wsConnectTimeoutMs ?? 4500;
+    this.cache = this.createSkeletonCache();
+  }
+
+  private createSkeletonCache(): MarketStateCache {
+    const nowMs = Date.now();
+    const nextFunding = getNextFundingTimeMs(nowMs);
+    const tickers = {} as Record<SymbolCode, MarketTickerDto>;
+    const orderbooks = {} as Record<SymbolCode, OrderBookDto>;
+    const recentTrades = {} as Record<SymbolCode, MarketTradeDto[]>;
+    const klines = {} as Record<SymbolCode, Record<KlineInterval, CandleDto[]>>;
+
+    for (const symbol of SYMBOLS) {
+      const ref = SYMBOL_SPECS[symbol].defaultReferencePrice;
+      tickers[symbol] = {
+        symbol,
+        lastPrice: ref,
+        markPrice: ref,
+        indexPrice: ref,
+        priceChange24h: 0,
+        priceChangePercent24h: 0,
+        high24h: ref,
+        low24h: ref,
+        volume24h: 0,
+        quoteVolume24h: 0,
+        fundingRate: 0.0001,
+        nextFundingTime: nextFunding,
+        ts: nowMs,
+      };
+      orderbooks[symbol] = { symbol, bids: [], asks: [], ts: nowMs };
+      recentTrades[symbol] = [];
+      const symbolKlines = {} as Record<KlineInterval, CandleDto[]>;
+      for (const interval of KLINE_INTERVALS) {
+        symbolKlines[interval] = [];
+      }
+      klines[symbol] = symbolKlines;
+    }
+
+    return { tickers, orderbooks, recentTrades, klines };
+  }
+
+  private buildCombinedStreamUrl(): string {
+    const streams: string[] = [];
+    for (const sym of SYMBOLS) {
+      const lower = sym.toLowerCase();
+      streams.push(
+        `${lower}@markPrice@1s`,
+        `${lower}@miniTicker`,
+        `${lower}@depth20@100ms`,
+        `${lower}@aggTrade`,
+      );
+      for (const interval of KLINE_INTERVALS) {
+        streams.push(`${lower}@kline_${interval}`);
+      }
+    }
+    return `${this.wsBaseUrl}${streams.join('/')}`;
+  }
+
+  private async fetchJson(path: string): Promise<unknown> {
+    const res = await fetch(`${this.restBaseUrl}${path}`, {
+      signal: AbortSignal.timeout(this.restTimeoutMs),
+    });
+    if (!res.ok) {
+      throw new Error(`Binance REST ${path} failed with status ${res.status}`);
+    }
+    return res.json();
+  }
+
+  private async bootstrapRest(): Promise<void> {
+    const [tickers24hRaw, premiumRaw] = await Promise.all([
+      this.fetchJson('/fapi/v1/ticker/24hr'),
+      this.fetchJson('/fapi/v1/premiumIndex'),
+    ]);
+
+    if (Array.isArray(tickers24hRaw)) {
+      for (const item of tickers24hRaw) {
+        if (!isRecord(item)) continue;
+        const sym = typeof item.symbol === 'string' ? item.symbol : '';
+        if (!isSymbolCode(sym)) continue;
+        const t = this.cache.tickers[sym];
+        t.lastPrice = toPositiveNumber(item.lastPrice, t.lastPrice);
+        t.priceChange24h = toFiniteNumber(item.priceChange, t.priceChange24h);
+        t.priceChangePercent24h = toFiniteNumber(
+          item.priceChangePercent,
+          t.priceChangePercent24h,
+        );
+        t.high24h = toPositiveNumber(item.highPrice, t.high24h);
+        t.low24h = toPositiveNumber(item.lowPrice, t.low24h);
+        t.volume24h = toNonNegativeNumber(item.volume, t.volume24h);
+        t.quoteVolume24h = toNonNegativeNumber(item.quoteVolume, t.quoteVolume24h);
+        t.ts = toPositiveNumber(item.closeTime, Date.now());
+      }
+    }
+
+    if (Array.isArray(premiumRaw)) {
+      for (const item of premiumRaw) {
+        if (!isRecord(item)) continue;
+        const sym = typeof item.symbol === 'string' ? item.symbol : '';
+        if (!isSymbolCode(sym)) continue;
+        const t = this.cache.tickers[sym];
+        t.markPrice = toPositiveNumber(item.markPrice, t.markPrice);
+        t.indexPrice = toPositiveNumber(item.indexPrice, t.indexPrice);
+        t.fundingRate = toFiniteNumber(item.lastFundingRate, t.fundingRate);
+        t.nextFundingTime = toPositiveNumber(
+          item.nextFundingTime,
+          t.nextFundingTime,
+        );
+        t.ts = toPositiveNumber(item.time, Date.now());
+      }
+    }
+
+    await Promise.all(
+      SYMBOLS.map(async (symbol) => {
+        const [depthRaw, tradesRaw] = await Promise.all([
+          this.fetchJson(`/fapi/v1/depth?symbol=${symbol}&limit=20`),
+          this.fetchJson(`/fapi/v1/trades?symbol=${symbol}&limit=50`),
+        ]);
+
+        if (
+          isRecord(depthRaw) &&
+          (Array.isArray(depthRaw.bids) || Array.isArray(depthRaw.asks))
+        ) {
+          const bids = parseOrderBookLevels(depthRaw.bids, 20);
+          const asks = parseOrderBookLevels(depthRaw.asks, 20);
+          if (bids.length > 0 || asks.length > 0) {
+            this.cache.orderbooks[symbol] = {
+              symbol,
+              bids,
+              asks,
+              ts: pickPositiveNumber(depthRaw.E, depthRaw.T, Date.now()),
+            };
+          }
+        }
+
+        if (Array.isArray(tradesRaw)) {
+          const parsed: MarketTradeDto[] = [];
+          for (const item of tradesRaw) {
+            if (!isRecord(item)) continue;
+            const price = parsePositiveNumber(item.price);
+            const quantity = parsePositiveNumber(item.qty);
+            const time = parsePositiveNumber(item.time);
+            if (price === null || quantity === null || time === null) {
+              continue;
+            }
+            const idStr =
+              item.id !== undefined &&
+              item.id !== null &&
+              String(item.id).trim() !== ''
+                ? String(item.id)
+                : `${symbol}-${time}`;
+            parsed.push({
+              id: idStr,
+              symbol,
+              price,
+              quantity,
+              isBuyerMaker: Boolean(item.isBuyerMaker),
+              time,
+            });
+          }
+          parsed.sort((a, b) => b.time - a.time);
+          this.cache.recentTrades[symbol] = parsed.slice(0, MAX_RECENT_TRADES);
+        }
+      }),
+    );
+
+    const klineTasks: Array<Promise<void>> = [];
+    for (const symbol of SYMBOLS) {
+      for (const interval of KLINE_INTERVALS) {
+        klineTasks.push(
+          this.fetchJson(
+            `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=300`,
+          )
+            .then((raw) => {
+              const candles = parseRestKlines(raw);
+              if (candles.length > 0) {
+                this.cache.klines[symbol][interval] = candles.slice(-MAX_KLINES_CACHE);
+              }
+            })
+            .catch(() => {
+              // Individual interval failure can be fetched on demand later
+            }),
+        );
+      }
+    }
+    await Promise.all(klineTasks);
+    this.bootstrapped = true;
+  }
+
+  async fetchKlines(
+    symbol: SymbolCode,
+    interval: KlineInterval,
+    limit = 300,
+  ): Promise<CandleDto[]> {
+    const clamped = Math.max(10, Math.min(MAX_KLINES_CACHE, limit));
+    try {
+      const raw = await this.fetchJson(
+        `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${clamped}`,
+      );
+      const candles = parseRestKlines(raw);
+      if (candles.length > 0) {
+        this.cache.klines[symbol][interval] = candles;
+        return candles.slice(-clamped);
+      }
+      return this.getKlines(symbol, interval, clamped);
+    } catch {
+      return this.getKlines(symbol, interval, clamped);
+    }
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    try {
+      await this.bootstrapRest();
+      await this.connectWebSocket();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Binance bootstrap failed';
+      this.connected = false;
+      this.emit('statusChange', { connected: false, reason });
+      this.scheduleReconnect();
+      throw err;
+    }
+  }
+
+  private connectWebSocket(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.stopped) {
+        reject(new Error('BinanceFeed stopped'));
+        return;
+      }
+
+      const ws = new WebSocket(this.buildCombinedStreamUrl());
+      this.ws = ws;
+      let settled = false;
+
+      const connectTimeout = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          ws.removeAllListeners();
+          ws.terminate();
+          this.ws = null;
+          reject(new Error('Binance WebSocket connection timeout'));
+        }
+      }, this.wsConnectTimeoutMs);
+      connectTimeout.unref?.();
+
+      ws.on('open', () => {
+        clearTimeout(connectTimeout);
+        this.reconnectAttempt = 0;
+        const wasConnected = this.connected;
+        this.connected = true;
+        if (!wasConnected) {
+          this.emit('statusChange', { connected: true });
+        }
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      });
+
+      ws.on('message', (raw: WebSocket.RawData) => {
+        this.handleWsMessage(raw);
+      });
+
+      ws.on('error', (err: Error) => {
+        clearTimeout(connectTimeout);
+        if (!settled) {
+          settled = true;
+          ws.removeAllListeners();
+          ws.terminate();
+          this.ws = null;
+          reject(err);
+          return;
+        }
+        this.handleDisconnect(err.message);
+      });
+
+      ws.on('close', () => {
+        clearTimeout(connectTimeout);
+        if (!settled) {
+          settled = true;
+          ws.removeAllListeners();
+          this.ws = null;
+          reject(new Error('Binance WebSocket closed during handshake'));
+          return;
+        }
+        this.handleDisconnect('WebSocket closed');
+      });
+    });
+  }
+
+  private handleDisconnect(reason: string): void {
+    if (this.ws) {
+      this.ws.removeAllListeners();
+      this.ws = null;
+    }
+    const wasConnected = this.connected;
+    this.connected = false;
+    if (wasConnected) {
+      this.emit('statusChange', { connected: false, reason });
+    }
+    if (!this.stopped) {
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    const delayMs = Math.min(30_000, 1000 * 2 ** this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.stopped) return;
+      void (async () => {
+        try {
+          if (!this.bootstrapped) {
+            await this.bootstrapRest();
+          }
+          await this.connectWebSocket();
+        } catch {
+          if (!this.stopped) {
+            this.scheduleReconnect();
+          }
+        }
+      })();
+    }, delayMs);
+    this.reconnectTimer.unref?.();
+  }
+
+  private handleWsMessage(raw: WebSocket.RawData): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (!isRecord(parsed)) return;
+
+    const stream = typeof parsed.stream === 'string' ? parsed.stream : '';
+    const data = isRecord(parsed.data) ? parsed.data : parsed;
+
+    const streamSym = stream.split('@')[0]?.toUpperCase() ?? '';
+    const dataSym = typeof data.s === 'string' ? data.s.toUpperCase() : '';
+    const symbolCandidate = isSymbolCode(streamSym) ? streamSym : dataSym;
+    if (!isSymbolCode(symbolCandidate)) return;
+    const symbol: SymbolCode = symbolCandidate;
+
+    const eventType = typeof data.e === 'string' ? data.e : '';
+
+    if (eventType === 'markPriceUpdate' || stream.includes('@markPrice')) {
+      const markPrice = parsePositiveNumber(data.p);
+      if (markPrice === null) return;
+
+      const ticker = this.cache.tickers[symbol];
+      const indexPrice = toPositiveNumber(data.P, ticker.indexPrice);
+      const fundingRate = toFiniteNumber(data.r, ticker.fundingRate);
+      const nextFundingTime = toPositiveNumber(data.T, ticker.nextFundingTime);
+      const ts = toPositiveNumber(data.E, Date.now());
+
+      const updated: MarketTickerDto = {
+        ...ticker,
+        markPrice,
+        indexPrice,
+        fundingRate,
+        nextFundingTime,
+        ts,
+      };
+      this.cache.tickers[symbol] = updated;
+      this.emit('tick', {
+        symbol,
+        markPrice,
+        lastPrice: updated.lastPrice,
+        indexPrice,
+        ts,
+      });
+      this.emit('ticker', updated);
+      return;
+    }
+
+    if (
+      eventType === '24hrMiniTicker' ||
+      eventType === '24hrTicker' ||
+      stream.includes('@miniTicker') ||
+      stream.includes('@ticker')
+    ) {
+      const close = parsePositiveNumber(data.c);
+      if (close === null) return;
+
+      const ticker = this.cache.tickers[symbol];
+      const open = toPositiveNumber(data.o, close);
+      const computedChange = close - open;
+      const computedChangePct = open > 0 ? (computedChange / open) * 100 : 0;
+      const priceChange24h =
+        eventType === '24hrTicker' && data.p !== undefined
+          ? toFiniteNumber(data.p, computedChange)
+          : computedChange;
+      const priceChangePercent24h =
+        eventType === '24hrTicker' && data.P !== undefined
+          ? toFiniteNumber(data.P, computedChangePct)
+          : computedChangePct;
+      const ts = toPositiveNumber(data.E, Date.now());
+
+      const updated: MarketTickerDto = {
+        ...ticker,
+        lastPrice: close,
+        high24h: toPositiveNumber(data.h, ticker.high24h),
+        low24h: toPositiveNumber(data.l, ticker.low24h),
+        volume24h: toNonNegativeNumber(data.v, ticker.volume24h),
+        quoteVolume24h: toNonNegativeNumber(data.q, ticker.quoteVolume24h),
+        priceChange24h,
+        priceChangePercent24h,
+        ts,
+      };
+      this.cache.tickers[symbol] = updated;
+      this.emit('ticker', updated);
+      return;
+    }
+
+    if (eventType === 'depthUpdate' || stream.includes('@depth20')) {
+      const bids = parseOrderBookLevels(data.b ?? data.bids, 20);
+      const asks = parseOrderBookLevels(data.a ?? data.asks, 20);
+      if (bids.length === 0 && asks.length === 0) return;
+      const ts = pickPositiveNumber(data.E, data.T, Date.now());
+      const book: OrderBookDto = { symbol, bids, asks, ts };
+      this.cache.orderbooks[symbol] = book;
+      this.emit('orderbook', book);
+      return;
+    }
+
+    if (eventType === 'aggTrade' || stream.includes('@aggTrade')) {
+      const price = parsePositiveNumber(data.p);
+      const quantity = parsePositiveNumber(data.q);
+      if (price === null || quantity === null) return;
+      const time = pickPositiveNumber(data.T, data.E, Date.now());
+      const tradeId =
+        data.a !== undefined && data.a !== null && String(data.a).trim() !== ''
+          ? String(data.a)
+          : `${symbol}-${time}`;
+
+      const trade: MarketTradeDto = {
+        id: tradeId,
+        symbol,
+        price,
+        quantity,
+        isBuyerMaker: Boolean(data.m),
+        time,
+      };
+      const arr = this.cache.recentTrades[symbol];
+      arr.unshift(trade);
+      if (arr.length > MAX_RECENT_TRADES) {
+        arr.length = MAX_RECENT_TRADES;
+      }
+
+      const ticker = this.cache.tickers[symbol];
+      this.cache.tickers[symbol] = {
+        ...ticker,
+        lastPrice: price,
+        ts: time,
+      };
+
+      this.emit('trade', trade);
+      return;
+    }
+
+    if (eventType === 'kline' || stream.includes('@kline_')) {
+      const k = data.k;
+      if (!isRecord(k)) return;
+      const intervalStr = typeof k.i === 'string' ? k.i : '';
+      if (!isKlineInterval(intervalStr)) return;
+      const interval: KlineInterval = intervalStr;
+
+      const openTimeMs = parsePositiveNumber(k.t);
+      const open = parsePositiveNumber(k.o);
+      const high = parsePositiveNumber(k.h);
+      const low = parsePositiveNumber(k.l);
+      const close = parsePositiveNumber(k.c);
+      const volume = parseNonNegativeNumber(k.v);
+      if (
+        openTimeMs === null ||
+        open === null ||
+        high === null ||
+        low === null ||
+        close === null ||
+        volume === null
+      ) {
+        return;
+      }
+      const time = Math.floor(openTimeMs / 1000);
+      if (time <= 0) return;
+
+      const candle: CandleDto = {
+        time,
+        open,
+        high,
+        low,
+        close,
+        volume,
+      };
+      const arr = this.cache.klines[symbol][interval];
+      const last = arr[arr.length - 1];
+      if (last && last.time === candle.time) {
+        arr[arr.length - 1] = candle;
+      } else if (!last || candle.time > last.time) {
+        arr.push(candle);
+        if (arr.length > MAX_KLINES_CACHE) {
+          arr.shift();
+        }
+      }
+      this.emit('kline', { symbol, interval, candle });
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.connected = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      this.ws.removeAllListeners();
+      if (
+        this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING
+      ) {
+        this.ws.terminate();
+      }
+      this.ws = null;
+    }
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  getState(): MarketStateCache {
+    return this.cache;
+  }
+
+  getTicker(symbol: SymbolCode): MarketTickerDto {
+    return this.cache.tickers[symbol];
+  }
+
+  getAllTickers(): MarketTickerDto[] {
+    return SYMBOLS.map((s) => this.cache.tickers[s]);
+  }
+
+  getOrderBook(symbol: SymbolCode, limit = 20): OrderBookDto {
+    const book = this.cache.orderbooks[symbol];
+    const clamped = Math.max(1, Math.min(MAX_ORDERBOOK_LEVELS, limit));
+    return {
+      symbol: book.symbol,
+      bids: book.bids.slice(0, clamped),
+      asks: book.asks.slice(0, clamped),
+      ts: book.ts,
+    };
+  }
+
+  getRecentTrades(symbol: SymbolCode, limit = 50): MarketTradeDto[] {
+    const clamped = Math.max(1, Math.min(MAX_RECENT_TRADES, limit));
+    return this.cache.recentTrades[symbol].slice(0, clamped);
+  }
+
+  getKlines(
+    symbol: SymbolCode,
+    interval: KlineInterval,
+    limit = 300,
+  ): CandleDto[] {
+    const arr = this.cache.klines[symbol][interval];
+    const clamped = Math.max(1, Math.min(MAX_KLINES_CACHE, limit));
+    return arr.slice(-clamped);
+  }
+}

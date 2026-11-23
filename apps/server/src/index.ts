@@ -6,14 +6,21 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const app = await buildApp({ config });
 
-  const shutdown = async () => {
+  let shuttingDown = false;
+  const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     await app.close();
     await disconnectPrisma();
     process.exit(0);
   };
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => {
+    void shutdown();
+  });
+  process.on('SIGTERM', () => {
+    void shutdown();
+  });
 
   await app.listen({ port: config.PORT, host: config.HOST });
 }

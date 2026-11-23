@@ -1,23 +1,51 @@
-import { INITIAL_BALANCE_USDT, SYMBOLS } from '@crypto-futures-sim/shared';
+import { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { ProtectedRoute } from './components/common/ProtectedRoute';
+import { ToastContainer } from './components/common/ToastContainer';
+import { TopNav } from './components/layout/TopNav';
+import { startWsBridge } from './lib/ws-bridge';
+import { LeaderboardPage } from './pages/LeaderboardPage';
+import { LoginPage } from './pages/LoginPage';
+import { PortfolioPage } from './pages/PortfolioPage';
+import { RegisterPage } from './pages/RegisterPage';
+import { TradePage } from './pages/TradePage';
+import { useAuthStore } from './stores/auth-store';
+import { useMarketStore } from './stores/market-store';
 
 export function App() {
+  useEffect(() => {
+    void useAuthStore.getState().fetchMe();
+    void useMarketStore.getState().loadInitialMarket();
+    const stopBridge = startWsBridge();
+    return () => {
+      stopBridge();
+    };
+  }, []);
+
   return (
-    <div className="min-h-screen bg-[#0B0E11] text-[#EAECEF] flex items-center justify-center p-6">
-      <div className="max-w-md w-full rounded-xl bg-[#161A1E] border border-[#2B3139] p-6 space-y-3">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-bold text-[#F0B90B]">CryptoFutures Sim</h1>
-          <span className="text-xs px-2 py-0.5 rounded bg-[#2B3139] text-[#848E9C]">
-            STEP 3 Skeleton
-          </span>
-        </div>
-        <p className="text-sm text-[#848E9C]">
-          Binance USDT-M Futures 기반 모의 선물 코인 거래소 공통 뼈대 준비 완료
-        </p>
-        <div className="text-xs text-[#EAECEF] tabular-nums space-y-1 pt-2 border-t border-[#2B3139]">
-          <div>지원 종목: {SYMBOLS.join(' · ')}</div>
-          <div>초기 가상 시드: {INITIAL_BALANCE_USDT.toLocaleString()} USDT</div>
-        </div>
+    <BrowserRouter>
+      <div className="min-h-screen bg-[#0B0E11] text-[#EAECEF]">
+        <TopNav />
+        <main>
+          <Routes>
+            <Route path="/" element={<Navigate to="/trade/BTCUSDT" replace />} />
+            <Route path="/trade/:symbol" element={<TradePage />} />
+            <Route
+              path="/portfolio"
+              element={
+                <ProtectedRoute>
+                  <PortfolioPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="/leaderboard" element={<LeaderboardPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="*" element={<Navigate to="/trade/BTCUSDT" replace />} />
+          </Routes>
+        </main>
+        <ToastContainer />
       </div>
-    </div>
+    </BrowserRouter>
   );
 }
