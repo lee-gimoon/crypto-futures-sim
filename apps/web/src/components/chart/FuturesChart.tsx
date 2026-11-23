@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   KLINE_INTERVALS,
   SYMBOL_SPECS,
@@ -15,12 +15,30 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type MouseEventParams,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { formatPrice } from '../../lib/format';
 import { useMarketStore } from '../../stores/market-store';
 import { useTradingStore } from '../../stores/trading-store';
+import { CandleLegendBar } from './CandleLegendBar';
+import { formatCandleTimestamp } from './candle-legend';
+
+function isCandlestickData(value: unknown): value is CandlestickData<Time> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'open' in value &&
+    'high' in value &&
+    'low' in value &&
+    'close' in value
+  );
+}
+
+function isHistogramData(value: unknown): value is HistogramData<Time> {
+  return typeof value === 'object' && value !== null && 'value' in value;
+}
 
 function deduplicateAndSortCandles(candles: CandleDto[]): CandleDto[] {
   const byTime = new Map<number, CandleDto>();
@@ -65,6 +83,8 @@ export function FuturesChart() {
     [positions, activeSymbol],
   );
 
+  const [hoveredCandle, setHoveredCandle] = useState<CandleDto | null>(null);
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
@@ -88,6 +108,10 @@ export function FuturesChart() {
       },
       crosshair: {
         mode: CrosshairMode.Normal,
+      },
+      localization: {
+        timeFormatter: (time: Time) =>
+          typeof time === 'number' ? formatCandleTimestamp(time) : String(time),
       },
       rightPriceScale: {
         borderColor: '#2B3139',
@@ -128,6 +152,30 @@ export function FuturesChart() {
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
 
+    const handleCrosshairMove = (param: MouseEventParams<Time>) => {
+      if (!param.point || param.time === undefined || typeof param.time !== 'number') {
+        setHoveredCandle(null);
+        return;
+      }
+      const candlePoint = param.seriesData.get(candleSeries);
+      if (!isCandlestickData(candlePoint)) {
+        setHoveredCandle(null);
+        return;
+      }
+      const volPoint = param.seriesData.get(volumeSeries);
+      const volume = isHistogramData(volPoint) ? volPoint.value : 0;
+      setHoveredCandle({
+        time: param.time,
+        open: candlePoint.open,
+        high: candlePoint.high,
+        low: candlePoint.low,
+        close: candlePoint.close,
+        volume,
+      });
+    };
+
+    chart.subscribeCrosshairMove(handleCrosshairMove);
+
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
@@ -140,6 +188,7 @@ export function FuturesChart() {
     observer.observe(container);
 
     return () => {
+      chart.unsubscribeCrosshairMove(handleCrosshairMove);
       observer.disconnect();
       priceLinesRef.current = [];
       candleSeriesRef.current = null;
@@ -162,6 +211,7 @@ export function FuturesChart() {
     });
     loadedSignatureRef.current = '';
     lastBarTimeRef.current = 0;
+    setHoveredCandle(null);
   }, [activeSymbol, activeInterval]);
 
   useEffect(() => {
@@ -278,6 +328,19 @@ export function FuturesChart() {
     priceLinesRef.current = created;
   }, [activePosition]);
 
+  const latestCandle = useMemo(() => {
+    if (
+      lastKlineUpdate &&
+      lastKlineUpdate.symbol === activeSymbol &&
+      lastKlineUpdate.interval === activeInterval
+    ) {
+      return lastKlineUpdate.candle;
+    }
+    return candles.length > 0 ? (candles[candles.length - 1] ?? null) : null;
+  }, [candles, lastKlineUpdate, activeSymbol, activeInterval]);
+
+  const displayedCandle = hoveredCandle ?? latestCandle;
+
   const handleIntervalClick = (interval: KlineInterval) => {
     void setIntervalAction(interval);
   };
@@ -331,6 +394,7 @@ export function FuturesChart() {
       </div>
 
       <div className="relative min-h-[380px] flex-1">
+        <CandleLegendBar symbol={activeSymbol} candle={displayedCandle} />
         <div ref={containerRef} data-testid="futures-chart-container" className="h-full w-full" />
         {isLoadingMarket && candles.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0B0E11]/60 text-xs text-[#848E9C]">
