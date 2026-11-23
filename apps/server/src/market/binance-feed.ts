@@ -25,11 +25,13 @@ import {
 } from './types.js';
 
 const BINANCE_REST_BASE = 'https://fapi.binance.com';
-const BINANCE_WS_BASE = 'wss://fstream.binance.com/stream?streams=';
+const BINANCE_MARKET_WS_BASE = 'wss://fstream.binance.com/market/stream?streams=';
+const BINANCE_PUBLIC_WS_BASE = 'wss://fstream.binance.com/public/stream?streams=';
 
 export interface BinanceFeedOptions {
   restBaseUrl?: string;
   wsBaseUrl?: string;
+  publicWsBaseUrl?: string;
   restTimeoutMs?: number;
   wsConnectTimeoutMs?: number;
 }
@@ -140,12 +142,16 @@ export class BinanceFeed
   public readonly name = 'binance';
   private readonly restBaseUrl: string;
   private readonly wsBaseUrl: string;
+  private readonly publicWsBaseUrl: string;
   private readonly restTimeoutMs: number;
   private readonly wsConnectTimeoutMs: number;
 
   private ws: WebSocket | null = null;
+  private depthWs: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private depthReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  private depthReconnectAttempt = 0;
   private connected = false;
   private stopped = false;
   private bootstrapped = false;
@@ -154,7 +160,8 @@ export class BinanceFeed
   constructor(options: BinanceFeedOptions = {}) {
     super();
     this.restBaseUrl = options.restBaseUrl ?? BINANCE_REST_BASE;
-    this.wsBaseUrl = options.wsBaseUrl ?? BINANCE_WS_BASE;
+    this.wsBaseUrl = options.wsBaseUrl ?? BINANCE_MARKET_WS_BASE;
+    this.publicWsBaseUrl = options.publicWsBaseUrl ?? BINANCE_PUBLIC_WS_BASE;
     this.restTimeoutMs = options.restTimeoutMs ?? 4500;
     this.wsConnectTimeoutMs = options.wsConnectTimeoutMs ?? 4500;
     this.cache = this.createSkeletonCache();
@@ -197,14 +204,13 @@ export class BinanceFeed
     return { tickers, orderbooks, recentTrades, klines };
   }
 
-  private buildCombinedStreamUrl(): string {
+  private buildMarketStreamUrl(): string {
     const streams: string[] = [];
     for (const sym of SYMBOLS) {
       const lower = sym.toLowerCase();
       streams.push(
         `${lower}@markPrice@1s`,
         `${lower}@miniTicker`,
-        `${lower}@depth20@100ms`,
         `${lower}@aggTrade`,
       );
       for (const interval of KLINE_INTERVALS) {
@@ -212,6 +218,11 @@ export class BinanceFeed
       }
     }
     return `${this.wsBaseUrl}${streams.join('/')}`;
+  }
+
+  private buildPublicStreamUrl(): string {
+    const streams = SYMBOLS.map((sym) => `${sym.toLowerCase()}@depth20@100ms`);
+    return `${this.publicWsBaseUrl}${streams.join('/')}`;
   }
 
   private async fetchJson(path: string): Promise<unknown> {
@@ -386,7 +397,7 @@ export class BinanceFeed
         return;
       }
 
-      const ws = new WebSocket(this.buildCombinedStreamUrl());
+      const ws = new WebSocket(this.buildMarketStreamUrl());
       this.ws = ws;
       let settled = false;
 
@@ -409,6 +420,7 @@ export class BinanceFeed
         if (!wasConnected) {
           this.emit('statusChange', { connected: true });
         }
+        this.connectDepthWebSocket();
         if (!settled) {
           settled = true;
           resolve();
@@ -446,10 +458,73 @@ export class BinanceFeed
     });
   }
 
+  private connectDepthWebSocket(): void {
+    if (this.stopped) return;
+    if (
+      this.depthWs &&
+      (this.depthWs.readyState === WebSocket.OPEN ||
+        this.depthWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    const depthWs = new WebSocket(this.buildPublicStreamUrl());
+    this.depthWs = depthWs;
+
+    depthWs.on('open', () => {
+      if (this.depthWs !== depthWs) return;
+      this.depthReconnectAttempt = 0;
+    });
+
+    depthWs.on('message', (raw: WebSocket.RawData) => {
+      this.handleWsMessage(raw);
+    });
+
+    const handleDepthClose = (): void => {
+      if (this.depthWs === depthWs) {
+        depthWs.removeAllListeners();
+        this.depthWs = null;
+      }
+      if (!this.stopped && this.connected) {
+        this.scheduleDepthReconnect();
+      }
+    };
+
+    depthWs.on('error', handleDepthClose);
+    depthWs.on('close', handleDepthClose);
+  }
+
+  private scheduleDepthReconnect(): void {
+    if (this.stopped || this.depthReconnectTimer) return;
+    const delayMs = Math.min(30_000, 1000 * 2 ** this.depthReconnectAttempt);
+    this.depthReconnectAttempt += 1;
+    this.depthReconnectTimer = setTimeout(() => {
+      this.depthReconnectTimer = null;
+      if (!this.stopped && this.connected) {
+        this.connectDepthWebSocket();
+      }
+    }, delayMs);
+    this.depthReconnectTimer.unref?.();
+  }
+
   private handleDisconnect(reason: string): void {
     if (this.ws) {
       this.ws.removeAllListeners();
       this.ws = null;
+    }
+    if (this.depthReconnectTimer) {
+      clearTimeout(this.depthReconnectTimer);
+      this.depthReconnectTimer = null;
+    }
+    if (this.depthWs) {
+      this.depthWs.removeAllListeners();
+      if (
+        this.depthWs.readyState === WebSocket.OPEN ||
+        this.depthWs.readyState === WebSocket.CONNECTING
+      ) {
+        this.depthWs.terminate();
+      }
+      this.depthWs = null;
     }
     const wasConnected = this.connected;
     this.connected = false;
@@ -675,6 +750,10 @@ export class BinanceFeed
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.depthReconnectTimer) {
+      clearTimeout(this.depthReconnectTimer);
+      this.depthReconnectTimer = null;
+    }
     if (this.ws) {
       this.ws.removeAllListeners();
       if (
@@ -684,6 +763,16 @@ export class BinanceFeed
         this.ws.terminate();
       }
       this.ws = null;
+    }
+    if (this.depthWs) {
+      this.depthWs.removeAllListeners();
+      if (
+        this.depthWs.readyState === WebSocket.OPEN ||
+        this.depthWs.readyState === WebSocket.CONNECTING
+      ) {
+        this.depthWs.terminate();
+      }
+      this.depthWs = null;
     }
   }
 

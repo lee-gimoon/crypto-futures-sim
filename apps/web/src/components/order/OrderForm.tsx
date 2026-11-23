@@ -322,13 +322,16 @@ export function OrderForm() {
         stopLossPrice: slVal,
       });
 
-      addToast({
-        severity: res.order.status === 'FILLED' ? 'success' : 'info',
-        title:
-          res.order.status === 'FILLED' ? '주문 체결 완료' : '지정가 주문 등록',
-        message: `${activeSymbol} ${side === 'BUY' ? '롱 매수' : '숏 매도'} ${effectiveQty} ${spec.baseAsset}`,
-        symbol: activeSymbol,
-      });
+      const wsConnected = useMarketStore.getState().wsStatus === 'connected';
+      if (res.order.status !== 'FILLED' || !wsConnected) {
+        addToast({
+          severity: res.order.status === 'FILLED' ? 'success' : 'info',
+          title:
+            res.order.status === 'FILLED' ? '주문 체결 완료' : '지정가 주문 등록',
+          message: `${activeSymbol} ${side === 'BUY' ? '롱 매수' : '숏 매도'} ${effectiveQty} ${spec.baseAsset}`,
+          symbol: activeSymbol,
+        });
+      }
       setQtyInput('');
       setTpInput('');
       setSlInput('');

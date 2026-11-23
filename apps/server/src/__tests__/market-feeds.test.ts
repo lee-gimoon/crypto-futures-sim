@@ -13,6 +13,8 @@ import type { IMarketFeed, MarketTickEvent } from '../market/types.js';
 interface BinanceFeedTestHandle {
   handleWsMessage(raw: string): void;
   bootstrapRest(): Promise<void>;
+  buildMarketStreamUrl?: () => string;
+  buildPublicStreamUrl?: () => string;
 }
 
 interface MarketHubTestHandle {
@@ -612,5 +614,29 @@ describe('Market feeds validation and hardening', () => {
     expect(() => mock.setPrice('BTCUSDT', 0)).toThrow(/Invalid price/);
     expect(() => mock.setPrice('BTCUSDT', -1)).toThrow(/Invalid price/);
     expect(() => mock.setPrice('BTCUSDT', Number.NaN)).toThrow(/Invalid price/);
+  });
+
+  it('routes Binance Futures market streams (/market/stream) separately from depth streams (/public/stream)', () => {
+    const feed = new BinanceFeed();
+    const handle = asFeedTestHandle(feed);
+
+    expect(typeof handle.buildMarketStreamUrl).toBe('function');
+    expect(typeof handle.buildPublicStreamUrl).toBe('function');
+
+    const marketUrl = handle.buildMarketStreamUrl!();
+    const publicUrl = handle.buildPublicStreamUrl!();
+
+    expect(marketUrl).toContain('wss://fstream.binance.com/market/stream?streams=');
+    expect(marketUrl).toContain('btcusdt@markPrice@1s');
+    expect(marketUrl).toContain('btcusdt@miniTicker');
+    expect(marketUrl).toContain('btcusdt@aggTrade');
+    expect(marketUrl).toContain('btcusdt@kline_15m');
+    expect(marketUrl).not.toContain('@depth20');
+
+    expect(publicUrl).toContain('wss://fstream.binance.com/public/stream?streams=');
+    expect(publicUrl).toContain('btcusdt@depth20@100ms');
+    expect(publicUrl).toContain('ethusdt@depth20@100ms');
+    expect(publicUrl).toContain('solusdt@depth20@100ms');
+    expect(publicUrl).not.toContain('@markPrice');
   });
 });

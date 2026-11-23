@@ -9,6 +9,7 @@ import {
   formatUsdt,
   getPnlColorClass,
 } from '../../lib/format';
+import { useMarketStore } from '../../stores/market-store';
 import { useTradingStore } from '../../stores/trading-store';
 import { TpSlModal } from './TpSlModal';
 
@@ -26,12 +27,14 @@ export function PositionsTable() {
     setClosingSymbol(pos.symbol);
     try {
       await closePosition(pos.symbol);
-      addToast({
-        severity: 'info',
-        title: '포지션 청산 완료',
-        message: `${pos.symbol} 포지션을 시장가로 청산했습니다.`,
-        symbol: pos.symbol,
-      });
+      if (useMarketStore.getState().wsStatus !== 'connected') {
+        addToast({
+          severity: 'info',
+          title: '포지션 청산 완료',
+          message: `${pos.symbol} 포지션을 시장가로 청산했습니다.`,
+          symbol: pos.symbol,
+        });
+      }
     } catch (err) {
       const msg =
         err instanceof ApiError ? err.message : '포지션 청산에 실패했습니다.';

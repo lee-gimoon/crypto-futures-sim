@@ -61,8 +61,31 @@ function EquityCurveChart({ points }: { points: EquityPointDto[] }) {
         vertLines: { color: '#1E2329' },
         horzLines: { color: '#1E2329' },
       },
+      localization: {
+        timeFormatter: (time: Time) => {
+          if (typeof time !== 'number') return String(time);
+          return new Date(time * 1000).toLocaleString('ko-KR', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+        },
+      },
       rightPriceScale: { borderColor: '#2B3139' },
-      timeScale: { borderColor: '#2B3139', timeVisible: true },
+      timeScale: {
+        borderColor: '#2B3139',
+        timeVisible: true,
+        tickMarkFormatter: (time: Time) => {
+          if (typeof time !== 'number') return String(time);
+          return new Date(time * 1000).toLocaleTimeString('ko-KR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+        },
+      },
       width: Math.max(container.clientWidth, 300),
       height: 240,
     });

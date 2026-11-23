@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --nf-bg: #0b0e11;
   --nf-panel: #161a1e;
   --nf-panel-hover: #1e2329;
