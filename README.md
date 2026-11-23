@@ -1,0 +1,145 @@
+# CryptoFutures Sim (`crypto-futures-sim`)
+
+**Binance USDT-M Futures** 실시간 공개 시세(`BTCUSDT` · `ETHUSDT` · `SOLUSDT`)를 연동한 풀스택 모의 암호화폐 선물 거래소입니다.
+
+가상 시드 **10,000 USDT**로 실제 선물 거래소와 동일한 환경(시장가 · 지정가 · TP/SL · 격리/교차 마진 · 1x~100x 레버리지 · 실시간 자동 강제청산 · 수수료 · 포트폴리오 통계 · 수익률 리더보드)을 안전하게 시뮬레이션할 수 있습니다.
+
+---
+
+## 주요 기능
+
+- **인증 & 가상 계좌**
+  - 이메일 · 비밀번호 · 닉네임 회원가입/로그인 (`scrypt` + 랜덤 솔트 해싱, `HttpOnly` JWT 쿠키)
+  - 신규 가입 시 가상 시드 **`10,000.00 USDT`** 지급 및 원장(`INITIAL_SEED`) 자동 기록
+  - 원클릭 **계좌 리셋** (오픈 포지션 · 미체결 주문 정리 후 `10,000.00 USDT` 초기화)
+- **실시간 시세 연동 (Binance USDT-M Futures)**
+  - 지원 심볼: `BTCUSDT`, `ETHUSDT`, `SOLUSDT`
+  - 마크가(`@markPrice@1s`), 24시간 티커(`@miniTicker`), 실시간 체결(`@aggTrade`), 6개 타임프레임 캔들(`1m`/`5m`/`15m`/`1h`/`4h`/`1d`), 20호가(`@depth20@100ms`) 실시간 스트리밍
+  - `MARKET_MODE=auto` 기본 지원: Binance 연결 불가 시 시뮬레이션 피드(`mock`)로 자동 폴백
+- **선물 트레이딩 엔진**
+  - **격리(Isolated)** / **교차(Cross)** 마진, 단방향(One-Way) 포지션, **`1x ~ 100x`** 심볼별 레버리지
+  - **시장가(Market)** · **지정가(Limit)** · **익절(TP)** · **손절(SL)** · **`reduceOnly`** 주문
+  - 수수료: **Maker `0.02%`**, **Taker `0.05%`**
+  - 실시간 마크가/체결가 기반 지정가 자동 체결, OCO TP/SL 트리거, 격리/교차 자동 강제청산
+  - 유저별 비동기 직렬화 락(`UserLock`) + Prisma `$transaction` 기반 동시성 안전 처리
+- **프로 트레이딩 UI & 분석**
+  - `/trade/:symbol`: 3컬럼 다크 트레이딩 터미널, TradingView Lightweight Charts (KST 시간축, 호버 캔들 OHLCV · 등락률(%) · 진폭 표시, 진입가 · 청산가 · TP/SL 실시간 수평선), 클릭 입력 호가창, 포지션/주문 관리 탭
+  - `/portfolio`: 총자산 · uPnL · 실현손익 · ROI% · 승률 · Profit Factor · KST 수익 곡선(Equity Curve) · 원장 내역
+  - `/leaderboard`: 전체 등록 유저 실시간 마크가 반영 수익률(`ROI%`) · 실현손익 · 승률 랭킹
+
+---
+
+## 기술 스택
+
+| 영역 | 스택 |
+|---|---|
+| Monorepo | TypeScript (`strict`), npm Workspaces (Node.js 22/24+) |
+| Shared (`packages/shared`) | REST/WebSocket DTO, Zod 스키마, 심볼 상수, 선물 계산 순수 함수 |
+| Backend (`apps/server`) | Fastify 5, `@fastify/websocket`, `@fastify/jwt`, `@fastify/cookie`, Prisma 6, SQLite |
+| Frontend (`apps/web`) | React 19, Vite 7, Tailwind CSS v4, Zustand, TradingView Lightweight Charts |
+| Testing | Vitest (단위 · 엔진/API 통합 · 스토어), Playwright Chromium (E2E) |
+
+---
+
+## 프로젝트 구조
+
+```text
+crypto-futures-sim/
+├── packages/
+│   └── shared/                 # 공유 계약(DTO), Zod 스키마, 선물 수식, 단위 테스트
+├── apps/
+│   ├── server/                 # Fastify API/WS 서버, Binance 피드, 체결·청산 엔진, Prisma SQLite
+│   └── web/                    # React 트레이딩 터미널, 차트, 포트폴리오, 리더보드
+├── e2e/                        # Playwright 브라우저 E2E 회귀 테스트
+├── .agents/skills/             # AI 에이전트 작업 런북 스킬 (E2E 회귀 등)
+├── SPEC.md                     # 상세 기술 설계서 (SSOT)
+├── GEMINI.md                   # 프로젝트 아키텍처 및 개발 규칙
+└── playwright.config.ts        # E2E 테스트 설정 (MARKET_MODE=mock, e2e.db)
+```
+
+---
+
+## 빠른 시작 (Quick Start)
+
+### 1. 사전 준비
+- **Node.js** `22.x` 이상 (`v24.x` 권장)
+- **npm** `10.x` 이상
+
+### 2. 의존성 설치 & 환경 변수 설정
+```bash
+npm install
+```
+
+루트 디렉터리의 `.env.example`을 복사해 `.env` 파일을 생성합니다.
+
+```bash
+# macOS / Linux
+cp .env.example .env
+
+# Windows (PowerShell)
+Copy-Item .env.example .env
+```
+
+### 3. 데이터베이스 초기화 (SQLite + Prisma)
+```bash
+npm run db:generate
+npm run db:push
+```
+
+### 4. 개발 서버 실행
+```bash
+npm run dev
+```
+
+실행 후 아래 주소로 접속합니다:
+- **프론트엔드:** `http://localhost:5173`
+- **백엔드 API:** `http://localhost:4000` (헬스체크: `GET /api/health`)
+
+---
+
+## 환경 변수 (`.env`)
+
+| 변수명 | 기본값 | 설명 |
+|---|---|---|
+| `PORT` | `4000` | 백엔드 Fastify 서버 포트 |
+| `DATABASE_URL` | `file:./dev.db` | Prisma SQLite DB 경로 (`apps/server/prisma/` 기준) |
+| `JWT_SECRET` | *(필수 변경 권장)* | JWT 서명 비밀키 (최소 16자 이상, 32자 이상 권장) |
+| `MARKET_MODE` | `auto` | 시세 모드: `auto`(실시간 우선 + 자동 폴백), `live`(Binance 강제), `mock`(시뮬레이션) |
+| `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin |
+
+---
+
+## 검증 및 테스트 스크립트
+
+```bash
+npm run lint            # ESLint 전체 검사
+npm run typecheck       # shared / server / web TypeScript 타입 체크
+npm run build           # 전체 프로덕션 빌드
+npm test                # Vitest 단위·통합·스토어 회귀 테스트
+npm run test:e2e        # Playwright Chromium E2E 테스트 (MARKET_MODE=mock)
+npm run test:regression # lint + typecheck + build + test + test:e2e 일괄 실행
+```
+
+### Playwright E2E 최초 실행 시 참고
+1. E2E 테스트는 별도의 SQLite DB(`apps/server/prisma/e2e.db`)를 사용합니다. 최초 1회(또는 스키마 변경 시) 스키마를 푸시합니다:
+   ```powershell
+   # Windows PowerShell
+   $env:DATABASE_URL='file:./e2e.db'; npm run db:push
+   ```
+   ```bash
+   # macOS / Linux
+   DATABASE_URL="file:./e2e.db" npm run db:push
+   ```
+2. Chromium 브라우저 바이너리가 없다면 최초 1회 설치합니다:
+   ```bash
+   npx playwright install chromium
+   ```
+3. `npm run dev`가 `4000`/`5173` 포트에서 이미 실행 중이면, `MARKET_MODE=auto` 서버와 충돌하지 않도록 개발 서버를 먼저 종료한 뒤 `npm run test:e2e`를 실행하세요.
+
+---
+
+## 관련 문서
+
+- [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
+- [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 및 검증 게이트
+- [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북
