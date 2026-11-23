@@ -24,6 +24,12 @@
 - 비밀키(`JWT_SECRET` 등)는 절대 코드에 하드코딩하지 않고 환경 변수(`.env`)로만 관리한다.
 - 비밀번호는 Node 내장 `crypto.scryptSync` + 랜덤 솔트로 해싱한다.
 - UI 기본 언어는 한국어이며 핵심 선물 용어는 영문을 병기한다(예: `롱 매수 (Long)`, `격리 (Isolated)`, `미실현 손익 (uPnL)`).
+- **Binance Futures WS 라우트 분리**: 공개 시세(`@markPrice@1s`, `@miniTicker`, `@aggTrade`, `@kline_*`)는 `wss://fstream.binance.com/market/stream?streams=`, 호가(`@depth20@100ms`)는 `wss://fstream.binance.com/public/stream?streams=`로 분리 연결하며 레거시 단일 `/stream?streams=` 경로로 합치지 않는다.
+- **틱 라운딩 일관성**: 주문 생성(`placeOrder`)뿐 아니라 포지션 TP/SL 수정(`updatePositionTpSl`) 등 모든 TP/SL 기준가 검증에서 `roundPrice(symbol, markPrice)`를 동일하게 사용한다.
+- **프론트엔드 UX 불변식**:
+  - WebSocket 연결 중(`wsStatus === 'connected'`)에는 서버 `USER_EVENT`가 체결·청산 토스트를 전담하므로 클라이언트 중복 토스트를 발행하지 않는다.
+  - TradingView Lightweight Charts(캔들 차트·수익 곡선)는 로컬 시간(KST) 포매터와 캔들 호버 OHLCV·등락률(%)·진폭 오버레이(`CandleLegendBar`)를 유지하고, `:root`에 `color-scheme: dark`를 유지한다.
+- **모노레포 의존성 일관성**: `apps/web`의 `vite` 메이저 버전은 루트 `vitest`가 해석하는 `vite` 버전과 일치시켜 중복 설치로 인한 `TS2769` 플러그인 타입 충돌을 방지한다.
 
 ## 4. 시점별 테스트 & 회귀 검증 규칙 (Verification Gate)
 작업 완료 보고·커밋 전 아래 시점별 검증이 **에러 0건**으로 통과해야 한다:
@@ -40,6 +46,8 @@
    - 수정 후 신규 재현 테스트와 기존 전체 회귀 스위트가 0실패로 통과해야만 완료로 보고한다.
 4. **시각·실데이터 최종 검수 (STEP 5)**:
    - `/browser`로 `MARKET_MODE=auto`(실제 Binance Futures 실시간 피드) 상태에서 화면 레이아웃, 차트 수평선(진입가·청산가·TP/SL), Console/Network 0에러를 직접 검증한다.
+5. **검증 결과 보고 원칙**:
+   - 완료 보고 시 단위·통합 회귀(`npm test`)와 브라우저 E2E(`npm run test:e2e`) 실행 여부를 명확히 구분해 보고한다. E2E를 실행하지 않았다면 미실행 사유를 명시한다.
 
 ## 5. Git 운영 규칙
 - 마일스톤(초기 세팅, 설계 확정, 공통 뼈대, 기능 구현, 검증 완료) 단위로 의미 있는 커밋을 남긴다.
