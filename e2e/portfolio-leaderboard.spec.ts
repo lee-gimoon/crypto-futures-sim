@@ -8,13 +8,22 @@ import {
   expectAvailableBalanceNear,
   formatTickPrice,
   getLiveMarkPrice,
-  parseUsdtText,
   readAvailableBalance,
   registerViaUi,
+  resetMockPrices,
   selectOrderType,
+  setMockPrice,
 } from './helpers';
 
 test.describe('Portfolio & Leaderboard', () => {
+  test.beforeEach(async ({ page }) => {
+    await resetMockPrices(page);
+  });
+
+  test.afterEach(async ({ page }) => {
+    await resetMockPrices(page);
+  });
+
   test('PL-01: round-trip trade populates /portfolio stats, equity curve, trades/ledger & /leaderboard rankings + sort tabs', async ({
     page,
   }) => {
@@ -24,7 +33,7 @@ test.describe('Portfolio & Leaderboard', () => {
     await registerViaUi(page, user);
     diagnostics.markAuthenticated();
 
-    // Execute a round-trip MARKET trade on BTCUSDT so fees & realizedPnL exist
+    // Execute a deterministic profitable round-trip MARKET trade (95,000 -> 97,000)
     await selectOrderType(page, 'MARKET');
     await page.getByTestId('order-qty-input').fill('0.05');
 
@@ -34,6 +43,7 @@ test.describe('Portfolio & Leaderboard', () => {
     await page.getByTestId('submit-long-btn').click();
     expect((await openResPromise).status()).toBe(201);
 
+    await setMockPrice(page, 'BTCUSDT', 97_000);
     await page.getByTestId('tab-positions').click();
     await closePositionMarket(page, 'BTCUSDT');
 
@@ -74,7 +84,7 @@ test.describe('Portfolio & Leaderboard', () => {
         .first(),
     ).toBeVisible();
 
-    // Inspect Ledger tab (INITIAL_SEED, FEE, and REALIZED_PNL when closePnl !== 0)
+    // Inspect Ledger tab (INITIAL_SEED, FEE, and deterministic REALIZED_PNL)
     const ledgerTab = page.getByRole('button', { name: /원장|Ledger/i }).first();
     await expect(ledgerTab).toBeVisible();
     await ledgerTab.click();
@@ -85,20 +95,9 @@ test.describe('Portfolio & Leaderboard', () => {
     await expect(
       portfolioTableBody.locator('tr').filter({ hasText: /FEE/ }).first(),
     ).toBeVisible();
-
-    const realizedStatCard = statsCard
-      .locator('> div')
-      .filter({ hasText: /총\s*실현\s*손익|Realized\s*PnL/i })
-      .first();
-    const realizedCardLines = (await realizedStatCard.innerText()).split('\n');
-    const realizedValueLine =
-      realizedCardLines.find((line) => line.includes('USDT') && !line.includes('수수료')) ??
-      '0 USDT';
-    if (Math.abs(parseUsdtText(realizedValueLine)) > 1e-9) {
-      await expect(
-        portfolioTableBody.locator('tr').filter({ hasText: /REALIZED_PNL/ }).first(),
-      ).toBeVisible();
-    }
+    await expect(
+      portfolioTableBody.locator('tr').filter({ hasText: /REALIZED_PNL/ }).first(),
+    ).toBeVisible();
 
     // Navigate to /leaderboard via TopNav
     await page.getByRole('link', { name: /리더보드|Leaderboard/i }).click();

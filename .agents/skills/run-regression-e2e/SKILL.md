@@ -9,41 +9,43 @@ description: >-
 
 # CryptoFutures Sim Regression & E2E Runbook
 
-## Prerequisites & Pitfalls on Windows
+## Isolated Deterministic E2E Setup
 
-1. **Shell syntax**: Windows PowerShell 5.1 does not support `&&`. Run each
-   verification script as its own command.
-2. **Avoid `MARKET_MODE=auto` collision**: `playwright.config.ts` sets
-   `reuseExistingServer: !process.env.CI` on ports `4000` and `5173`. If a live
-   `npm run dev` (`MARKET_MODE=auto`) server is already running, stop it before
-   running Playwright so Playwright boots fresh `MARKET_MODE=mock` servers.
-3. **Ensure `e2e.db` schema exists**: `playwright.config.ts` points the server
-   to `DATABASE_URL=file:./e2e.db`. If `apps/server/prisma/e2e.db` does not
-   exist or `schema.prisma` changed, push the schema first:
-   ```powershell
-   $env:DATABASE_URL='file:./e2e.db'; npm run db:push
-   ```
-4. **Ensure Chromium binary is installed**: If Playwright reports missing
+1. **Isolated ports (`4001` / `5174`)**: `playwright.config.ts` boots dedicated
+   E2E servers on ports `4001` (API/WS) and `5174` (Vite web) with
+   `reuseExistingServer: false`, so a live `npm run dev` server on `4000`/`5173`
+   never collides with Playwright runs.
+2. **Automatic fresh `e2e.db` reset**: `scripts/start-e2e-server.mjs` removes
+   stale `apps/server/prisma/e2e.db*` files and runs `prisma db push --skip-generate`
+   before booting the server with `MARKET_MODE=mock`, `MOCK_AUTO_TICK=false`, and
+   `ENABLE_TEST_CONTROLS=true`.
+3. **Ensure Chromium binary is installed**: If Playwright reports missing
    `chrome-headless-shell.exe`, install Chromium once:
    ```powershell
    npx playwright install chromium
    ```
+4. **Single cross-platform command**: `npm run test:regression` invokes
+   `scripts/run-regression.mjs` directly (no PowerShell `&&` issues) and runs
+   every gate sequentially.
 
 ## Full Verification Sequence
 
-Run the static & Vitest gates first, then Playwright E2E:
+Run the unified gate:
+```powershell
+npm run test:regression
+```
 
-1. `npm run lint` — must exit 0 with 0 errors and 0 warnings.
-2. `npm run typecheck` — must exit 0 across `shared`, `server`, and `web`.
-3. `npm run build` — must exit 0 across `shared`, `server`, and `web`.
-4. `npm test` — all Vitest suites (`shared`, `server`, `web`) must pass 100%.
-5. Stop any running live `npm run dev` daemon on ports `4000`/`5173`.
+Or run individual gates as needed:
+1. `npm run audit:guardrails` — 0 suppression/test-tampering violations.
+2. `npm run lint` — 0 ESLint errors/warnings.
+3. `npm run typecheck` — 0 TypeScript errors across `shared`, `server`, `web`.
+4. `npm run build` — production build passes across all workspaces.
+5. `npm test` — all Vitest unit, property-based, component, and integration suites pass 100%.
 6. `npm run test:e2e` — all Playwright Chromium specs (`e2e/auth.spec.ts`,
-   `e2e/trading-flow.spec.ts`, `e2e/portfolio-leaderboard.spec.ts`) must pass
-   with 0 console/network errors.
+   `e2e/trading-flow.spec.ts`, `e2e/portfolio-leaderboard.spec.ts`,
+   `e2e/deterministic-events.spec.ts`) pass with 0 console/network errors.
 
 ## Resuming Live Preview
 
-After `npm run test:e2e` finishes, if the user wants to browse the live app with
-real Binance Futures data (`MARKET_MODE=auto`), restart `npm run dev` and open
-`http://localhost:5173`.
+Live preview (`npm run dev`, `MARKET_MODE=auto`) runs on `http://localhost:5173`
+and API `http://localhost:4000`, completely isolated from E2E runs.

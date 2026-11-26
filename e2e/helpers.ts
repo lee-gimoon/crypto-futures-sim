@@ -171,6 +171,25 @@ export async function getLiveMarkPrice(page: Page, symbol: E2ESymbol): Promise<n
   return ticker.markPrice;
 }
 
+export async function setMockPrice(
+  page: Page,
+  symbol: E2ESymbol,
+  price: number,
+): Promise<void> {
+  const res = await page.request.post('/api/test/price', {
+    data: { symbol, price },
+  });
+  expect(
+    res.ok(),
+    `POST /api/test/price (${symbol}=${price}) failed with ${res.status()}`,
+  ).toBeTruthy();
+}
+
+export async function resetMockPrices(page: Page): Promise<void> {
+  const res = await page.request.post('/api/test/reset-prices');
+  expect(res.ok(), `POST /api/test/reset-prices failed with ${res.status()}`).toBeTruthy();
+}
+
 export interface AllowedHttpError {
   method?: string;
   urlIncludes: string;
@@ -293,7 +312,11 @@ export function attachDiagnostics(
     if (failure === 'net::ERR_ABORTED') {
       return;
     }
-    if (url.includes('/api/') || url.includes('localhost:5173')) {
+    if (
+      url.includes('/api/') ||
+      url.includes('localhost:5174') ||
+      url.includes('localhost:5173')
+    ) {
       errors.push({ kind: 'requestfailed', detail: `${req.method()} ${url} (${failure})` });
     }
   };

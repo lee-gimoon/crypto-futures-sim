@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+set -e
+
+echo "[pre-commit] Running guardrail audit on staged diff..."
+node scripts/audit-guardrails.mjs --staged
+
+echo "[pre-commit] Running ESLint..."
+npm run lint
+
+echo "[pre-commit] Running Typecheck..."
+npm run typecheck

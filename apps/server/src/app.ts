@@ -23,6 +23,7 @@ import { registerLeaderboardRoutes } from './routes/leaderboard.js';
 import { registerMarketRoutes } from './routes/market.js';
 import { registerOrderRoutes } from './routes/orders.js';
 import { registerPositionRoutes } from './routes/positions.js';
+import { registerTestControlRoutes } from './routes/test-controls.js';
 import { WsServer } from './ws/ws-server.js';
 
 export interface BuildAppOptions {
@@ -170,7 +171,11 @@ export async function buildApp(
 
   const ownsMarketHub = options.marketHub === undefined;
   const marketHub =
-    options.marketHub ?? new MarketHub({ mode: config.MARKET_MODE });
+    options.marketHub ??
+    new MarketHub({
+      mode: config.MARKET_MODE,
+      mockOptions: { autoTick: config.MOCK_AUTO_TICK },
+    });
 
   if (options.startFeed !== false && ownsMarketHub) {
     await marketHub.start();
@@ -216,6 +221,15 @@ export async function buildApp(
   registerOrderRoutes(app, { prisma, tradingEngine });
   registerPositionRoutes(app, { prisma, tradingEngine });
   registerLeaderboardRoutes(app, tradingEngine);
+
+  if (
+    config.ENABLE_TEST_CONTROLS &&
+    config.MARKET_MODE === 'mock' &&
+    config.NODE_ENV !== 'production'
+  ) {
+    registerTestControlRoutes(app, { marketHub, liquidationMonitor });
+  }
+
   wsServer.register();
 
   liquidationMonitor.start();

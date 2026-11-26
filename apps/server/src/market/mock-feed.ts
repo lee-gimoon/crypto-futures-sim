@@ -29,6 +29,17 @@ export interface MockMarketFeedOptions {
   tickIntervalMs?: number;
   autoTick?: boolean;
   initialPrices?: Partial<Record<SymbolCode, number>>;
+  seed?: number;
+}
+
+function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 export class MockMarketFeed
@@ -38,6 +49,7 @@ export class MockMarketFeed
   public readonly name = 'mock';
   private readonly tickIntervalMs: number;
   private autoTick: boolean;
+  private readonly nextRandom: () => number;
   private connected = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private tradeSeq = 1;
@@ -48,6 +60,8 @@ export class MockMarketFeed
     super();
     this.tickIntervalMs = options.tickIntervalMs ?? 1000;
     this.autoTick = options.autoTick ?? true;
+    this.nextRandom =
+      options.seed !== undefined ? createSeededRandom(options.seed) : Math.random;
     const initialPrices = this.resolveInitialPrices(options.initialPrices);
     this.open24h = {
       BTCUSDT: roundPrice('BTCUSDT', initialPrices.BTCUSDT * 0.992),
@@ -284,7 +298,7 @@ export class MockMarketFeed
       const current = this.cache.tickers[symbol].markPrice;
       const ref = SYMBOL_SPECS[symbol].defaultReferencePrice;
       const drift = (ref - current) / ref;
-      const shock = (Math.random() - 0.5) * 0.0014;
+      const shock = (this.nextRandom() - 0.5) * 0.0014;
       const nextRaw = current * (1 + shock + drift * 0.03);
       this.applyPriceUpdate(symbol, nextRaw, { emitTrade: true, emitEvents: true });
     }

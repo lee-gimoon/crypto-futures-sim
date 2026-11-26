@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const E2E_SERVER_PORT = process.env.E2E_SERVER_PORT ?? '4001';
+const E2E_WEB_PORT = process.env.E2E_WEB_PORT ?? '5174';
+const E2E_SERVER_URL = `http://localhost:${E2E_SERVER_PORT}`;
+const E2E_WEB_URL = `http://localhost:${E2E_WEB_PORT}`;
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
@@ -8,7 +13,7 @@ export default defineConfig({
   workers: 1,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL: 'http://localhost:5173',
+    baseURL: E2E_WEB_URL,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },
@@ -20,23 +25,29 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'npm run dev -w @crypto-futures-sim/server',
-      url: 'http://localhost:4000/api/health',
-      reuseExistingServer: !process.env.CI,
-      timeout: 30_000,
+      command: 'node scripts/start-e2e-server.mjs',
+      url: `${E2E_SERVER_URL}/api/health`,
+      reuseExistingServer: false,
+      timeout: 45_000,
       env: {
-        PORT: '4000',
+        PORT: E2E_SERVER_PORT,
         MARKET_MODE: 'mock',
+        MOCK_AUTO_TICK: 'false',
+        ENABLE_TEST_CONTROLS: 'true',
         DATABASE_URL: 'file:./e2e.db',
         JWT_SECRET: 'crypto-futures-sim-e2e-jwt-secret-key-32bytes',
-        CLIENT_ORIGIN: 'http://localhost:5173',
+        CLIENT_ORIGIN: E2E_WEB_URL,
       },
     },
     {
-      command: 'npm run dev -w @crypto-futures-sim/web',
-      url: 'http://localhost:5173',
-      reuseExistingServer: !process.env.CI,
-      timeout: 30_000,
+      command: `npm run dev -w @crypto-futures-sim/web -- --port ${E2E_WEB_PORT} --strictPort`,
+      url: E2E_WEB_URL,
+      reuseExistingServer: false,
+      timeout: 45_000,
+      env: {
+        VITE_API_TARGET: E2E_SERVER_URL,
+        VITE_WS_TARGET: `ws://localhost:${E2E_SERVER_PORT}`,
+      },
     },
   ],
 });

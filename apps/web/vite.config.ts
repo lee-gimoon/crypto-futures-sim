@@ -2,6 +2,9 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const apiTarget = process.env.VITE_API_TARGET ?? 'http://localhost:4000';
+const wsTarget = process.env.VITE_WS_TARGET ?? apiTarget.replace(/^http/, 'ws');
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
@@ -9,11 +12,11 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:4000',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:4000',
+        target: wsTarget,
         ws: true,
         changeOrigin: true,
       },
