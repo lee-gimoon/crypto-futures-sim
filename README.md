@@ -136,5 +136,6 @@ npm run test:regression  # 가드레일 + db:generate + lint + typecheck + build
 ## 관련 문서
 
 - [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(22개 파일 · 134개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북
