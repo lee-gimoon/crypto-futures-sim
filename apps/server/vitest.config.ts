@@ -5,5 +5,16 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     fileParallelism: false,
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts'],
+      exclude: ['src/__tests__/**', 'src/index.ts'],
+      thresholds: {
+        lines: 80,
+        statements: 80,
+        branches: 75,
+        functions: 80,
+      },
+    },
   },
 });

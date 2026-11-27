@@ -8,9 +8,12 @@
   ],
   "scripts": {
     "dev": "concurrently -n server,web -c cyan,green \"npm run dev -w @crypto-futures-sim/server\" \"npm run dev -w @crypto-futures-sim/web\"",
+    "prepare": "node scripts/install-hooks.mjs",
     "audit:guardrails": "node scripts/audit-guardrails.mjs",
+    "audit:guardrails:strict": "node scripts/audit-guardrails.mjs --protect-harness",
     "lint": "eslint .",
-    "typecheck": "npm run typecheck -w @crypto-futures-sim/shared && npm run typecheck -w @crypto-futures-sim/server && npm run typecheck -w @crypto-futures-sim/web",
+    "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
+    "typecheck": "npm run build -w @crypto-futures-sim/shared && npm run typecheck -w @crypto-futures-sim/server && npm run typecheck -w @crypto-futures-sim/web && npm run typecheck:e2e",
     "build": "npm run build -w @crypto-futures-sim/shared && npm run build -w @crypto-futures-sim/server && npm run build -w @crypto-futures-sim/web",
     "test": "npm run test -w @crypto-futures-sim/shared && npm run test -w @crypto-futures-sim/server && npm run test -w @crypto-futures-sim/web",
     "test:coverage": "npm run test:coverage -w @crypto-futures-sim/shared && npm run test:coverage -w @crypto-futures-sim/server && npm run test:coverage -w @crypto-futures-sim/web",

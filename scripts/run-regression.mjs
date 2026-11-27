@@ -6,12 +6,20 @@ const skipE2e = process.argv.includes('--skip-e2e');
 
 const steps = [
   { label: 'Guardrail Audit', cmd: 'node', args: ['scripts/audit-guardrails.mjs'] },
+  { label: 'Prisma Generate', cmd: 'npm', args: ['run', 'db:generate'] },
   { label: 'ESLint', cmd: 'npm', args: ['run', 'lint'] },
   { label: 'Typecheck', cmd: 'npm', args: ['run', 'typecheck'] },
-  { label: 'Build', cmd: 'npm', args: ['run', 'build'] },
-  { label: 'Vitest Unit & Integration', cmd: 'npm', args: ['test'] },
+  { label: 'Production Build', cmd: 'npm', args: ['run', 'build'] },
+  { label: 'Vitest Unit & Integration (Coverage)', cmd: 'npm', args: ['run', 'test:coverage'] },
   ...(!skipE2e
-    ? [{ label: 'Playwright E2E', cmd: 'npm', args: ['run', 'test:e2e'] }]
+    ? [
+        {
+          label: 'Playwright E2E (Production Build)',
+          cmd: 'npm',
+          args: ['run', 'test:e2e'],
+          env: { E2E_USE_BUILD: 'true' },
+        },
+      ]
     : []),
 ];
 
@@ -23,6 +31,7 @@ for (const step of steps) {
   const result = spawnSync(step.cmd, step.args, {
     stdio: 'inherit',
     shell: isWin,
+    env: step.env ? { ...process.env, ...step.env } : process.env,
   });
 
   if (result.error) {

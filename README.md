@@ -112,29 +112,24 @@ npm run dev
 ## 검증 및 테스트 스크립트
 
 ```bash
-npm run lint            # ESLint 전체 검사
-npm run typecheck       # shared / server / web TypeScript 타입 체크
-npm run build           # 전체 프로덕션 빌드
-npm test                # Vitest 단위·통합·스토어 회귀 테스트
-npm run test:e2e        # Playwright Chromium E2E 테스트 (MARKET_MODE=mock)
-npm run test:regression # lint + typecheck + build + test + test:e2e 일괄 실행
+npm run audit:guardrails # 억제 주석·any·테스트 변조 감사
+npm run lint             # ESLint 전체 검사
+npm run typecheck        # shared 선행 빌드 + server / web / e2e TypeScript 타입 체크
+npm run build            # 전체 프로덕션 빌드 (shared / server / web)
+npm test                 # Vitest 단위·속성·컴포넌트·통합 회귀 테스트
+npm run test:coverage    # Vitest 전체 테스트 + V8 커버리지 임계치 검증
+npm run test:e2e         # Playwright Chromium E2E 테스트 (격리 포트 4001/5174, MARKET_MODE=mock)
+npm run test:regression  # 가드레일 + db:generate + lint + typecheck + build + test:coverage + 프로덕션 빌드 E2E 일괄 실행
 ```
 
-### Playwright E2E 최초 실행 시 참고
-1. E2E 테스트는 별도의 SQLite DB(`apps/server/prisma/e2e.db`)를 사용합니다. 최초 1회(또는 스키마 변경 시) 스키마를 푸시합니다:
-   ```powershell
-   # Windows PowerShell
-   $env:DATABASE_URL='file:./e2e.db'; npm run db:push
-   ```
-   ```bash
-   # macOS / Linux
-   DATABASE_URL="file:./e2e.db" npm run db:push
-   ```
-2. Chromium 브라우저 바이너리가 없다면 최초 1회 설치합니다:
+### Playwright E2E 실행 참고
+1. **격리 포트 & 자동 DB 초기화**: `playwright.config.ts`가 전용 포트(`4001` API/WS, `5174` Web)를 `reuseExistingServer: false`로 기동하고, `scripts/start-e2e-server.mjs`가 매 실행 전 `apps/server/prisma/e2e.db`를 자동으로 초기화(`prisma db push --skip-generate`)합니다. `npm run dev`(`4000`/`5173`)가 켜져 있어도 충돌하지 않습니다.
+2. **프로덕션 빌드 검증**: `npm run test:regression` 및 GitHub Actions CI는 `E2E_USE_BUILD=true`로 빌드된 `apps/server/dist/index.js`와 `vite preview`(`apps/web/dist`)를 대상으로 E2E를 실행합니다.
+3. Chromium 브라우저 바이너리가 없다면 최초 1회 설치합니다:
    ```bash
    npx playwright install chromium
    ```
-3. `npm run dev`가 `4000`/`5173` 포트에서 이미 실행 중이면, `MARKET_MODE=auto` 서버와 충돌하지 않도록 개발 서버를 먼저 종료한 뒤 `npm run test:e2e`를 실행하세요.
+4. Git `pre-commit` 훅은 `npm install` / `npm ci` 시 `prepare` 스크립트로 자동 등록됩니다(수동 등록: `npm run hooks:install`).
 
 ---
 

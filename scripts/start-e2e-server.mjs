@@ -38,12 +38,28 @@ if (pushResult.status !== 0) {
   process.exit(pushResult.status ?? 1);
 }
 
-const child = spawn('npx', ['tsx', 'src/index.ts'], {
-  cwd: serverDir,
-  env,
-  stdio: 'inherit',
-  shell: isWin,
-});
+const useProdBuild = process.env.E2E_USE_BUILD === 'true';
+const compiledEntry = path.join(serverDir, 'dist', 'index.js');
+
+if (useProdBuild && !fs.existsSync(compiledEntry)) {
+  console.error(
+    '[e2e-server] E2E_USE_BUILD=true requires compiled apps/server/dist/index.js. Run "npm run build" first.',
+  );
+  process.exit(1);
+}
+
+const child = useProdBuild
+  ? spawn(process.execPath, ['dist/index.js'], {
+      cwd: serverDir,
+      env,
+      stdio: 'inherit',
+    })
+  : spawn('npx', ['tsx', 'src/index.ts'], {
+      cwd: serverDir,
+      env,
+      stdio: 'inherit',
+      shell: isWin,
+    });
 
 const forwardSignal = (signal) => {
   if (!child.killed) {

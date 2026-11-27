@@ -37,13 +37,14 @@ npm run test:regression
 
 Or run individual gates as needed:
 1. `npm run audit:guardrails` — 0 suppression/test-tampering violations.
-2. `npm run lint` — 0 ESLint errors/warnings.
-3. `npm run typecheck` — 0 TypeScript errors across `shared`, `server`, `web`.
-4. `npm run build` — production build passes across all workspaces.
-5. `npm test` — all Vitest unit, property-based, component, and integration suites pass 100%.
-6. `npm run test:e2e` — all Playwright Chromium specs (`e2e/auth.spec.ts`,
+2. `npm run db:generate` — Prisma Client matches `schema.prisma`.
+3. `npm run lint` — 0 ESLint errors/warnings.
+4. `npm run typecheck` — builds `shared` first, then 0 TypeScript errors across `server`, `web`, and `e2e`.
+5. `npm run build` — production build passes across all workspaces (`shared`, `server`, `web`).
+6. `npm run test:coverage` — all Vitest unit, property-based, component, and integration suites pass 100% and satisfy V8 coverage thresholds.
+7. `npm run test:e2e` (with `E2E_USE_BUILD=true` in `test:regression` and CI) — all Playwright Chromium specs (`e2e/auth.spec.ts`,
    `e2e/trading-flow.spec.ts`, `e2e/portfolio-leaderboard.spec.ts`,
-   `e2e/deterministic-events.spec.ts`) pass with 0 console/network errors.
+   `e2e/deterministic-events.spec.ts`) pass against the built server/web artifacts with 0 console/network errors.
 
 ## Resuming Live Preview
 

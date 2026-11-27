@@ -29,6 +29,10 @@ test.describe('Futures Trading Terminal Flow', () => {
   test.beforeEach(async ({ page }) => {
     await resetMockPrices(page);
   });
+
+  test.afterEach(async ({ page }) => {
+    await resetMockPrices(page);
+  });
   test('TRD-01: symbol switch, leverage/margin mode, % slider, MARKET, LIMIT lock/cancel, TP/SL, reload DB persistence, close & history', async ({
     page,
   }) => {
