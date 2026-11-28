@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  roundPrice,
   SYMBOL_SPECS,
   validateTpSlPrices,
   type EnrichedPositionDto,
@@ -7,6 +8,7 @@ import {
 import { X } from 'lucide-react';
 import { ApiError } from '../../lib/api-client';
 import { formatPrice } from '../../lib/format';
+import { useMarketStore } from '../../stores/market-store';
 
 interface TpSlModalProps {
   position: EnrichedPositionDto | null;
@@ -19,26 +21,39 @@ interface TpSlModalProps {
 }
 
 export function TpSlModal({ position, onSave, onClose }: TpSlModalProps) {
+  const tickerMarkPrice = useMarketStore((s) =>
+    position ? s.tickers[position.symbol]?.markPrice : undefined,
+  );
   const [tpInput, setTpInput] = useState('');
   const [slInput, setSlInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  const latestPositionRef = useRef<EnrichedPositionDto | null>(position);
+  latestPositionRef.current = position;
+  const positionId = position?.id ?? null;
+  const positionSymbol = position?.symbol ?? null;
+
   useEffect(() => {
-    if (position) {
+    const current = latestPositionRef.current;
+    if (current) {
       setTpInput(
-        position.takeProfitPrice !== null ? String(position.takeProfitPrice) : '',
+        current.takeProfitPrice !== null ? String(current.takeProfitPrice) : '',
       );
       setSlInput(
-        position.stopLossPrice !== null ? String(position.stopLossPrice) : '',
+        current.stopLossPrice !== null ? String(current.stopLossPrice) : '',
       );
       setError(null);
     }
-  }, [position]);
+  }, [positionId, positionSymbol]);
 
   if (!position) return null;
 
   const spec = SYMBOL_SPECS[position.symbol];
+  const liveMarkPrice = roundPrice(
+    position.symbol,
+    tickerMarkPrice ?? position.markPrice,
+  );
 
   const handleSubmit = async () => {
     setError(null);
@@ -53,10 +68,17 @@ export function TpSlModal({ position, onSave, onClose }: TpSlModalProps) {
       setError('손절가(SL)는 0보다 큰 숫자여야 합니다.');
       return;
     }
+    if (
+      (tp !== null && Math.abs(tp - roundPrice(position.symbol, tp)) > 1e-9) ||
+      (sl !== null && Math.abs(sl - roundPrice(position.symbol, sl)) > 1e-9)
+    ) {
+      setError(`TP/SL 가격은 호가 단위(${spec.tickSize})에 맞아야 합니다.`);
+      return;
+    }
 
     const validation = validateTpSlPrices(
       position.side,
-      position.markPrice,
+      liveMarkPrice,
       tp,
       sl,
     );
@@ -101,8 +123,11 @@ export function TpSlModal({ position, onSave, onClose }: TpSlModalProps) {
         <div className="mt-3 space-y-3 text-xs">
           <div className="flex justify-between rounded bg-[#0B0E11] px-3 py-2 tabular-nums">
             <span className="text-[#848E9C]">현재 마크가 (Mark)</span>
-            <span className="font-semibold text-[#EAECEF]">
-              {formatPrice(position.markPrice, position.symbol)}
+            <span
+              data-testid="tpsl-modal-mark-price"
+              className="font-semibold text-[#EAECEF]"
+            >
+              {formatPrice(liveMarkPrice, position.symbol)}
             </span>
           </div>
 

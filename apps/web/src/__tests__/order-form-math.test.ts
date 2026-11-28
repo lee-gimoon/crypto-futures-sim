@@ -909,5 +909,172 @@ describe('order-form-math', () => {
         }).valid,
       ).toBe(true);
     });
+
+    it('rejects non-reduceOnly opposite-side reducing/closing orders with TP/SL while allowing flips (#11.2)', () => {
+      const longPos = makePosition({ symbol: 'BTCUSDT', side: 'LONG', quantity: 0.2 });
+
+      // Partial reduce (0.1 < 0.2) MARKET with TP
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+          referencePrice: 95_000,
+          reduceOnly: false,
+          takeProfitPrice: 94_000,
+          stopLossPrice: null,
+          availableBalance: 10_000,
+          currentPosition: longPos,
+        }).valid,
+      ).toBe(false);
+
+      // Exact close (0.2 === 0.2) LIMIT resting with SL
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'LIMIT',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.2,
+          limitPrice: 96_000,
+          referencePrice: 95_000,
+          reduceOnly: false,
+          takeProfitPrice: null,
+          stopLossPrice: 97_000,
+          availableBalance: 10_000,
+          currentPosition: longPos,
+        }).valid,
+      ).toBe(false);
+
+      // Tolerance boundary (0.2 + 5e-10 <= 0.2 + 1e-9)
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.2 + 5e-10,
+          referencePrice: 95_000,
+          reduceOnly: false,
+          takeProfitPrice: 94_000,
+          stopLossPrice: 96_000,
+          availableBalance: 10_000,
+          currentPosition: longPos,
+        }).valid,
+      ).toBe(false);
+
+      // Opposite-side close WITHOUT TP/SL remains allowed
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.2,
+          referencePrice: 95_000,
+          reduceOnly: false,
+          takeProfitPrice: null,
+          stopLossPrice: null,
+          availableBalance: 10_000,
+          currentPosition: longPos,
+        }).valid,
+      ).toBe(true);
+
+      // Flipping order (0.4 > 0.2) with valid SHORT TP/SL remains allowed
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.4,
+          referencePrice: 95_000,
+          reduceOnly: false,
+          takeProfitPrice: 92_000,
+          stopLossPrice: 97_000,
+          availableBalance: 10_000,
+          currentPosition: longPos,
+        }).valid,
+      ).toBe(true);
+
+      // Same-side addition with valid LONG TP/SL remains allowed
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+          referencePrice: 95_000,
+          reduceOnly: false,
+          takeProfitPrice: 98_000,
+          stopLossPrice: 92_000,
+          availableBalance: 10_000,
+          currentPosition: longPos,
+        }).valid,
+      ).toBe(true);
+    });
+
+    it('uses roundPrice(symbol, referencePrice) for marketable TP/SL validation (#11.3)', () => {
+      // roundPrice('BTCUSDT', 95_000.04) === 95_000.0 -> SL 95_000.0 is NOT < 95_000.0
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+          referencePrice: 95_000.04,
+          reduceOnly: false,
+          takeProfitPrice: null,
+          stopLossPrice: 95_000.0,
+          availableBalance: 10_000,
+        }).valid,
+      ).toBe(false);
+
+      // roundPrice('BTCUSDT', 95_000.06) === 95_000.1 -> TP 95_000.1 is NOT > 95_000.1
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+          referencePrice: 95_000.06,
+          reduceOnly: false,
+          takeProfitPrice: 95_000.1,
+          stopLossPrice: null,
+          availableBalance: 10_000,
+        }).valid,
+      ).toBe(false);
+
+      // Marketable SELL LIMIT: roundPrice('BTCUSDT', 95_000.06) === 95_000.1 -> SL 95_000.1 is NOT > 95_000.1
+      expect(
+        validateOrderSubmission({
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'LIMIT',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+          limitPrice: 94_900.0,
+          referencePrice: 95_000.06,
+          reduceOnly: false,
+          takeProfitPrice: null,
+          stopLossPrice: 95_000.1,
+          availableBalance: 10_000,
+        }).valid,
+      ).toBe(false);
+    });
   });
 });

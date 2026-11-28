@@ -1,16 +1,38 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AccountSummaryDto,
   EnrichedPositionDto,
+  MarketTickerDto,
   TradeDto,
 } from '@crypto-futures-sim/shared';
 import { PositionsTable } from '../components/positions/PositionsTable';
 import { useMarketStore } from '../stores/market-store';
 import { useTradingStore } from '../stores/trading-store';
+
+function makeTicker(
+  symbol: MarketTickerDto['symbol'],
+  markPrice: number,
+): MarketTickerDto {
+  return {
+    symbol,
+    lastPrice: markPrice,
+    markPrice,
+    indexPrice: markPrice,
+    priceChange24h: 0,
+    priceChangePercent24h: 0,
+    high24h: markPrice,
+    low24h: markPrice,
+    volume24h: 1_000,
+    quoteVolume24h: 100_000_000,
+    fundingRate: 0.0001,
+    nextFundingTime: Date.now() + 3_600_000,
+    ts: Date.now(),
+  };
+}
 
 function makePosition(
   overrides: Partial<EnrichedPositionDto> = {},
@@ -148,5 +170,60 @@ describe('PositionsTable component', () => {
     await user.click(screen.getByTestId('position-close-btn-BTCUSDT'));
     expect(useTradingStore.getState().toasts).toHaveLength(1);
     expect(useTradingStore.getState().toasts[0]?.title).toBe('포지션 청산 완료');
+  });
+
+  it('keeps TpSlModal markPrice live without resetting inputs, and closes permanently when position closes (#11.4)', async () => {
+    const user = userEvent.setup();
+    const pos = makePosition({
+      markPrice: 96_000,
+      takeProfitPrice: 99_000,
+      stopLossPrice: 91_000,
+    });
+    useMarketStore.setState({
+      tickers: { BTCUSDT: makeTicker('BTCUSDT', 96_000) },
+    });
+    useTradingStore.setState({ positions: [pos], account: BASE_ACCOUNT });
+
+    render(<PositionsTable />);
+
+    await user.click(screen.getByTestId('position-tpsl-btn-BTCUSDT'));
+    expect(screen.getByTestId('tpsl-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('tpsl-modal-mark-price')).toHaveTextContent('96,000.0');
+
+    const tpInput = screen.getByTestId('tpsl-modal-tp-input');
+    await user.clear(tpInput);
+    await user.type(tpInput, '102000');
+    expect(tpInput).toHaveValue(102_000);
+
+    // Live ticker update replaces position object reference and ticker markPrice
+    const nextTicker = makeTicker('BTCUSDT', 97_500);
+    act(() => {
+      useMarketStore.setState({
+        tickers: { BTCUSDT: nextTicker },
+      });
+      useTradingStore.getState().applyTickersUpdate([nextTicker]);
+    });
+
+    expect(await screen.findByTestId('tpsl-modal-mark-price')).toHaveTextContent('97,500.0');
+    expect(screen.getByTestId('tpsl-modal-tp-input')).toHaveValue(102_000);
+
+    // Closing the position removes the modal and reopening a new position on same symbol does not reopen it
+    act(() => {
+      useTradingStore.getState().applyAccountUpdate({
+        account: BASE_ACCOUNT,
+        positions: [],
+        openOrders: [],
+      });
+    });
+    expect(screen.queryByTestId('tpsl-modal')).not.toBeInTheDocument();
+
+    act(() => {
+      useTradingStore.getState().applyAccountUpdate({
+        account: BASE_ACCOUNT,
+        positions: [makePosition({ id: 'pos-btc-2', markPrice: 97_500 })],
+        openOrders: [],
+      });
+    });
+    expect(screen.queryByTestId('tpsl-modal')).not.toBeInTheDocument();
   });
 });

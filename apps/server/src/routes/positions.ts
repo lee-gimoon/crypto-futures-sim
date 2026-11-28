@@ -12,6 +12,7 @@ import {
   type UpdateTpSlResponse,
 } from '@crypto-futures-sim/shared';
 import { requireAuth } from '../auth/jwt.js';
+import { getUserLastResetAt } from '../engine/account-queries.js';
 import { toTradeDto } from '../engine/mappers.js';
 import type { TradingEngine } from '../engine/trading-engine.js';
 
@@ -68,10 +69,12 @@ export function registerPositionRoutes(
     { preHandler: [requireAuth] },
     async (request): Promise<ListTradesResponse> => {
       const { symbol, limit } = listTradesQuerySchema.parse(request.query);
+      const lastResetAt = await getUserLastResetAt(prisma, request.userId!);
       const rows = await prisma.trade.findMany({
         where: {
           userId: request.userId!,
           ...(symbol ? { symbol } : {}),
+          ...(lastResetAt ? { createdAt: { gt: lastResetAt } } : {}),
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit,

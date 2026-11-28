@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AccountSummaryDto,
   CreateOrderResponse,
+  EnrichedPositionDto,
   MarketTickerDto,
   OrderDto,
 } from '@crypto-futures-sim/shared';
 import { OrderForm } from '../components/order/OrderForm';
 import { ApiError } from '../lib/api-client';
+import { calculateSliderOrderQuantity } from '../lib/order-form-math';
 import { useAuthStore } from '../stores/auth-store';
 import { useMarketStore } from '../stores/market-store';
 import { useTradingStore } from '../stores/trading-store';
@@ -71,6 +73,34 @@ function makeOrderDto(overrides: Partial<OrderDto> = {}): OrderDto {
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     filledAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makePosition(
+  overrides: Partial<EnrichedPositionDto> = {},
+): EnrichedPositionDto {
+  return {
+    id: 'pos-btc',
+    symbol: 'BTCUSDT',
+    side: 'LONG',
+    marginMode: 'ISOLATED',
+    leverage: 20,
+    quantity: 0.2,
+    entryPrice: 95_000,
+    markPrice: 95_000,
+    notional: 19_000,
+    initialMargin: 950,
+    isolatedMargin: 950,
+    maintenanceMargin: 76,
+    unrealizedPnl: 0,
+    roePercent: 0,
+    liquidationPrice: 90_680,
+    marginRatio: 8,
+    takeProfitPrice: null,
+    stopLossPrice: null,
+    openedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     ...overrides,
   };
 }
@@ -273,5 +303,200 @@ describe('OrderForm component', () => {
     expect(screen.getByText(/로그인 \(Login\)/)).toBeInTheDocument();
     await user.click(screen.getByTestId('submit-long-btn'));
     expect(placeOrderSpy).not.toHaveBeenCalled();
+  });
+
+  it('uses open position effectiveLeverage for display, slider, modal, and surfaces 409 POSITION_EXISTS (#5)', async () => {
+    const user = userEvent.setup();
+    const openPos = makePosition({
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      leverage: 20,
+      quantity: 0.2,
+    });
+    useTradingStore.setState({ positions: [openPos] });
+
+    const updatePrefSpy = vi
+      .spyOn(useTradingStore.getState(), 'updatePreference')
+      .mockRejectedValue(
+        new ApiError(
+          409,
+          'POSITION_EXISTS',
+          '열린 포지션이 있어 레버리지를 변경할 수 없습니다.',
+        ),
+      );
+
+    renderOrderForm();
+
+    // Button displays effectiveLeverage (20x), not default preference (10x)
+    expect(screen.getByTestId('leverage-btn')).toHaveTextContent('20x');
+
+    // % slider calculates quantity using effectiveLeverage (20x)
+    await user.click(screen.getByTestId('order-pct-25'));
+    const expected20xQty = calculateSliderOrderQuantity({
+      symbol: 'BTCUSDT',
+      availableBalance: BASE_ACCOUNT.availableBalance,
+      price: BTC_TICKER.markPrice,
+      leverage: 20,
+      percent: 25,
+    });
+    expect(Number((screen.getByTestId('order-qty-input') as HTMLInputElement).value)).toBe(
+      expected20xQty,
+    );
+
+    // Open LeverageModal -> shows 20 and non-blocking position notice
+    await user.click(screen.getByTestId('leverage-btn'));
+    expect(screen.getByTestId('leverage-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('leverage-input')).toHaveValue(20);
+    expect(screen.getByTestId('leverage-position-notice')).toBeInTheDocument();
+
+    // Select 50x preset and confirm -> 409 POSITION_EXISTS keeps modal open and surfaces inline + toast
+    await user.click(screen.getByRole('button', { name: '50x' }));
+    await user.click(screen.getByTestId('leverage-confirm-btn'));
+
+    expect(updatePrefSpy).toHaveBeenCalledWith({ symbol: 'BTCUSDT', leverage: 50 });
+    expect(screen.getByTestId('leverage-modal')).toBeInTheDocument();
+    expect(await screen.findByTestId('leverage-error')).toHaveTextContent(
+      /열린 포지션이 있어 레버리지를 변경할 수 없습니다/,
+    );
+    expect(useTradingStore.getState().toasts).toHaveLength(1);
+    expect(useTradingStore.getState().toasts[0]?.severity).toBe('error');
+
+    // Switching activeSymbol closes LeverageModal and clears stale prefError
+    act(() => {
+      useMarketStore.setState({ activeSymbol: 'ETHUSDT' });
+    });
+    expect(screen.queryByTestId('leverage-modal')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('leverage-btn'));
+    expect(screen.queryByTestId('leverage-error')).not.toBeInTheDocument();
+  });
+
+  it('blocks non-reduceOnly reducing/closing orders with TP/SL while allowing flip orders (#11.2)', async () => {
+    const user = userEvent.setup();
+    const openPos = makePosition({
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      leverage: 10,
+      quantity: 0.2,
+    });
+    useTradingStore.setState({ positions: [openPos] });
+
+    const placeOrderSpy = vi
+      .spyOn(useTradingStore.getState(), 'placeOrder')
+      .mockResolvedValue({
+        order: makeOrderDto({ side: 'SELL', quantity: 0.4, status: 'FILLED' }),
+        position: null,
+        trade: null,
+        account: BASE_ACCOUNT,
+      });
+
+    renderOrderForm();
+
+    const qtyInput = screen.getByTestId('order-qty-input');
+    await user.click(screen.getByTestId('tpsl-toggle'));
+    await user.type(screen.getByTestId('order-tp-input'), '92000');
+    await user.type(screen.getByTestId('order-sl-input'), '97000');
+
+    // Partial reduce (0.1 < 0.2) without reduceOnly + TP/SL -> blocked
+    await user.type(qtyInput, '0.1');
+    await user.click(screen.getByTestId('submit-short-btn'));
+    expect(placeOrderSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('order-form-error')).toHaveTextContent(/TP\/SL/);
+
+    // Exact close (0.2 === 0.2) without reduceOnly + TP/SL -> blocked
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '0.2');
+    await user.click(screen.getByTestId('submit-short-btn'));
+    expect(placeOrderSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('order-form-error')).toHaveTextContent(/TP\/SL/);
+
+    // Flipping order (0.4 > 0.2) with valid SHORT TP/SL -> allowed
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '0.4');
+    await user.click(screen.getByTestId('submit-short-btn'));
+    expect(placeOrderSpy).toHaveBeenCalledTimes(1);
+    expect(placeOrderSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        side: 'SELL',
+        quantity: 0.4,
+        reduceOnly: false,
+        takeProfitPrice: 92_000,
+        stopLossPrice: 97_000,
+      }),
+    );
+  });
+
+  it('submits same-side ADD and reduceOnly PARTIAL_CLOSE with 0 margin preview and blocks oversized reduceOnly', async () => {
+    const user = userEvent.setup();
+    const openPos = makePosition({
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      leverage: 20,
+      quantity: 0.2,
+      entryPrice: 95_000,
+    });
+    useTradingStore.setState({ positions: [openPos] });
+
+    const placeOrderSpy = vi
+      .spyOn(useTradingStore.getState(), 'placeOrder')
+      .mockResolvedValueOnce({
+        order: makeOrderDto({ side: 'BUY', quantity: 0.1, status: 'FILLED' }),
+        position: makePosition({ quantity: 0.3 }),
+        trade: null,
+        account: BASE_ACCOUNT,
+      })
+      .mockResolvedValueOnce({
+        order: makeOrderDto({
+          side: 'SELL',
+          quantity: 0.1,
+          reduceOnly: true,
+          status: 'FILLED',
+        }),
+        position: makePosition({ quantity: 0.1 }),
+        trade: null,
+        account: BASE_ACCOUNT,
+      });
+
+    renderOrderForm();
+
+    // 1. Same-side ADD (BUY 0.1 while holding LONG 0.2)
+    const qtyInput = screen.getByTestId('order-qty-input');
+    await user.type(qtyInput, '0.1');
+    await user.click(screen.getByTestId('submit-long-btn'));
+
+    expect(placeOrderSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        leverage: 20,
+        quantity: 0.1,
+        reduceOnly: false,
+      }),
+    );
+
+    // 2. reduceOnly PARTIAL_CLOSE (50% of 0.2 -> 0.100, requiredMargin = 0)
+    await user.click(screen.getByTestId('reduce-only-checkbox'));
+    await user.click(screen.getByTestId('order-pct-50'));
+    expect((qtyInput as HTMLInputElement).value).toBe('0.100');
+    await user.click(screen.getByTestId('submit-short-btn'));
+
+    expect(placeOrderSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        symbol: 'BTCUSDT',
+        side: 'SELL',
+        type: 'MARKET',
+        quantity: 0.1,
+        reduceOnly: true,
+      }),
+    );
+
+    // 3. Oversized reduceOnly (0.3 > 0.2) is blocked cleanly
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '0.3');
+    await user.click(screen.getByTestId('submit-short-btn'));
+    expect(placeOrderSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('order-form-error')).toHaveTextContent(/초과할 수 없/);
   });
 });

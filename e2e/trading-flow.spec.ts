@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   INITIAL_BALANCE_USDT,
   SYMBOL_E2E_SPECS,
+  TAKER_FEE_RATE,
   attachDiagnostics,
   clickOrderbookPrice,
   closePositionMarket,
@@ -16,6 +17,7 @@ import {
   selectOrderType,
   setLeverage,
   setMarginMode,
+  setMockPrice,
 } from './helpers';
 
 interface ApiErrorPayload {
@@ -23,6 +25,18 @@ interface ApiErrorPayload {
     code?: string;
     message?: string;
   };
+}
+
+interface KlineApiPayload {
+  candles: Array<{
+    time: number;
+  }>;
+}
+
+function formatTimestampInOffset(unixSec: number, offsetMinutes: number): string {
+  const shifted = new Date((unixSec + offsetMinutes * 60) * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`;
 }
 
 test.describe('Futures Trading Terminal Flow', () => {
@@ -529,6 +543,468 @@ test.describe('Futures Trading Terminal Flow', () => {
     await expect(page.getByTestId('leverage-btn')).toContainText('10x');
 
     await closePositionMarket(page, 'BTCUSDT');
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('TRD-04: #5 open-position effective leverage, % slider, 409 POSITION_EXISTS & #11.1 API 404 format', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, undefined);
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 5);
+    await selectOrderType(page, 'MARKET');
+
+    const qtyInput = page.getByTestId('order-qty-input');
+    await qtyInput.fill(SYMBOL_E2E_SPECS.BTCUSDT.safeQty);
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    await page.getByTestId('tab-positions').click();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toBeVisible();
+    await expect(page.getByTestId('leverage-btn')).toContainText('5x');
+
+    // % slider calculates quantity using 5x effective leverage (distinct from default 10x)
+    const avail = await readAvailableBalance(page);
+    const mark = await getLiveMarkPrice(page, 'BTCUSDT');
+    await page.getByTestId('order-pct-25').click();
+    await expect
+      .poll(async () => Number(await qtyInput.inputValue()))
+      .toBeGreaterThan(0);
+    const qty25 = Number(await qtyInput.inputValue());
+
+    const { stepSize, qtyDecimals } = SYMBOL_E2E_SPECS.BTCUSDT;
+    const usable = avail * 0.25;
+    const expected5x = Number(
+      (
+        Math.floor(usable / (mark * (1 / 5 + TAKER_FEE_RATE)) / stepSize + 1e-9) *
+        stepSize
+      ).toFixed(qtyDecimals),
+    );
+    const expected10x = Number(
+      (
+        Math.floor(usable / (mark * (1 / 10 + TAKER_FEE_RATE)) / stepSize + 1e-9) *
+        stepSize
+      ).toFixed(qtyDecimals),
+    );
+    expect(Math.abs(qty25 - expected5x)).toBeLessThanOrEqual(stepSize + 1e-9);
+    expect(qty25).toBeLessThan(expected10x * 0.75);
+
+    // Attempt leverage change (5x -> 20x) while position is open -> 409 POSITION_EXISTS
+    await page.getByTestId('leverage-btn').click();
+    const leverageModal = page.getByTestId('leverage-modal');
+    await expect(leverageModal).toBeVisible();
+    await page.getByTestId('leverage-input').fill('20');
+
+    await diagnostics.withExpectedHttpError(
+      { method: 'PATCH', urlIncludes: '/api/account/preferences', status: 409 },
+      async () => {
+        const prefPromise = page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/account/preferences') &&
+            res.request().method() === 'PATCH',
+        );
+        await page.getByTestId('leverage-confirm-btn').click();
+        const prefRes = await prefPromise;
+        expect(prefRes.status()).toBe(409);
+        const prefBody = (await prefRes.json()) as ApiErrorPayload;
+        expect(prefBody.error?.code).toBe('POSITION_EXISTS');
+
+        const modalError = leverageModal
+          .locator('[data-testid="leverage-error"], [role="alert"], p.text-\\[\\#F6465D\\]')
+          .first();
+        await expect(modalError).toBeVisible();
+        await expect(page.getByTestId('toast-error').first()).toBeVisible();
+      },
+    );
+
+    await leverageModal.getByRole('button', { name: /취소|닫기/ }).first().click();
+    await expect(leverageModal).toBeHidden();
+    await expect(page.getByTestId('leverage-btn')).toContainText('5x');
+
+    await qtyInput.fill('');
+    await page.getByTestId('order-pct-25').click();
+    await expect
+      .poll(async () => Number(await qtyInput.inputValue()))
+      .toBeGreaterThan(0);
+    const qty25After = Number(await qtyInput.inputValue());
+    expect(Math.abs(qty25After - expected5x)).toBeLessThanOrEqual(stepSize + 1e-9);
+
+    // #11.1 Unknown /api/* returns unified 404 NOT_FOUND envelope; non-API SPA route redirects
+    const notFoundRes = await page.request.get('/api/e2e-nonexistent-route');
+    expect(notFoundRes.status()).toBe(404);
+    const notFoundBody = (await notFoundRes.json()) as ApiErrorPayload;
+    expect(notFoundBody.error?.code).toBe('NOT_FOUND');
+    expect(typeof notFoundBody.error?.message).toBe('string');
+    expect((notFoundBody.error?.message ?? '').trim().length).toBeGreaterThan(0);
+
+    await closePositionMarket(page, 'BTCUSDT');
+
+    await page.goto('/e2e-nonexistent-spa-page');
+    await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+    await expect(page.getByTestId('available-balance')).toBeVisible();
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('TRD-05: #11.4 TpSlModal live mark price + #11.2 closing non-reduceOnly w/ TP/SL rejected vs flip allowed', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, undefined);
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 10);
+    await selectOrderType(page, 'MARKET');
+
+    await page.getByTestId('order-qty-input').fill('0.02');
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    await page.getByTestId('tab-positions').click();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toBeVisible();
+
+    // #11.4 TpSlModal updates markPrice live without clearing typed TP/SL inputs
+    await page.getByTestId('position-tpsl-btn-BTCUSDT').click();
+    const tpslModal = page.getByTestId('tpsl-modal');
+    await expect(tpslModal).toBeVisible();
+    await expect(tpslModal).toContainText('95,000.0');
+
+    const modalTpInput = page.getByTestId('tpsl-modal-tp-input');
+    const modalSlInput = page.getByTestId('tpsl-modal-sl-input');
+    await modalTpInput.fill('99000.0');
+    await modalSlInput.fill('92000.0');
+
+    await setMockPrice(page, 'BTCUSDT', 96_250);
+    await expect(tpslModal).toContainText('96,250.0');
+    await expect(modalTpInput).toHaveValue('99000.0');
+    await expect(modalSlInput).toHaveValue('92000.0');
+
+    // Validation runs against live mark price (95500.0 > old 95000, <= live 96250)
+    await modalTpInput.fill('95500.0');
+    await diagnostics.withExpectedHttpError(
+      { method: 'PATCH', urlIncludes: '/api/positions/BTCUSDT/tpsl', status: 400 },
+      async () => {
+        const maybePatchPromise = page
+          .waitForResponse(
+            (res) =>
+              res.url().includes('/api/positions/BTCUSDT/tpsl') &&
+              res.request().method() === 'PATCH',
+            { timeout: 1000 },
+          )
+          .catch(() => null);
+        await page.getByTestId('tpsl-modal-confirm-btn').click();
+        const patchRes = await maybePatchPromise;
+        if (patchRes !== null) {
+          expect(patchRes.status()).toBe(400);
+        }
+        await expect(tpslModal).toBeVisible();
+        await expect(getErrorFeedbackLocator(page, tpslModal)).toBeVisible();
+      },
+    );
+
+    await tpslModal.getByRole('button', { name: /취소|닫기/ }).first().click();
+    await expect(tpslModal).toBeHidden();
+    await resetMockPrices(page);
+    await expect.poll(() => getLiveMarkPrice(page, 'BTCUSDT')).toBe(95_000);
+
+    // #11.2 Non-reduceOnly reducing/closing order (0.01 <= 0.02) with TP/SL is rejected
+    const reduceOnlyCheckbox = page.getByTestId('reduce-only-checkbox');
+    if (await reduceOnlyCheckbox.isChecked()) {
+      await reduceOnlyCheckbox.uncheck();
+    }
+    const tpslToggle = page.getByTestId('tpsl-toggle');
+    await tpslToggle.check();
+
+    const shortTp = formatTickPrice('BTCUSDT', 95_000 * 0.92);
+    const shortSl = formatTickPrice('BTCUSDT', 95_000 * 1.05);
+    await page.getByTestId('order-qty-input').fill('0.01');
+    await page.getByTestId('order-tp-input').fill(shortTp);
+    await page.getByTestId('order-sl-input').fill(shortSl);
+
+    await diagnostics.withExpectedHttpError(
+      { method: 'POST', urlIncludes: '/api/orders', status: 400 },
+      async () => {
+        const maybeOrderPromise = page
+          .waitForResponse(
+            (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+            { timeout: 1200 },
+          )
+          .catch(() => null);
+        await page.getByTestId('submit-short-btn').click();
+        const orderRes = await maybeOrderPromise;
+        if (orderRes !== null) {
+          expect(orderRes.status()).toBe(400);
+          const body = (await orderRes.json()) as ApiErrorPayload;
+          expect(body.error?.code).toBe('INVALID_ORDER');
+        }
+        await expect(page.getByTestId('order-form-error')).toBeVisible();
+        await expect(getErrorFeedbackLocator(page)).toBeVisible();
+
+        const apiRes = await page.request.post('/api/orders', {
+          data: {
+            symbol: 'BTCUSDT',
+            side: 'SELL',
+            type: 'MARKET',
+            marginMode: 'ISOLATED',
+            leverage: 10,
+            quantity: 0.01,
+            reduceOnly: false,
+            takeProfitPrice: Number(shortTp),
+            stopLossPrice: Number(shortSl),
+          },
+        });
+        expect(apiRes.status()).toBe(400);
+        const apiBody = (await apiRes.json()) as ApiErrorPayload;
+        expect(apiBody.error?.code).toBe('INVALID_ORDER');
+      },
+    );
+
+    const longRow = page
+      .locator('table tbody tr')
+      .filter({ has: page.getByTestId('position-close-btn-BTCUSDT') })
+      .first();
+    await expect(longRow).toBeVisible();
+    await expect(longRow).toContainText('LONG');
+    await expect(longRow).toContainText('0.020');
+
+    // #11.2 Flipping order (0.03 > 0.02) with SHORT TP/SL succeeds
+    await page.getByTestId('order-qty-input').fill('0.03');
+    await page.getByTestId('order-tp-input').fill(shortTp);
+    await page.getByTestId('order-sl-input').fill(shortSl);
+    const flipPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-short-btn').click();
+    expect((await flipPromise).status()).toBe(201);
+
+    const flippedRow = page
+      .locator('table tbody tr')
+      .filter({ has: page.getByTestId('position-close-btn-BTCUSDT') })
+      .first();
+    await expect(flippedRow).toContainText('SHORT');
+    await expect(flippedRow).toContainText('0.010');
+    const normalizedFlipped = (await flippedRow.innerText()).replace(/,/g, '');
+    expect(normalizedFlipped).toContain(String(Number(shortTp)));
+    expect(normalizedFlipped).toContain(String(Number(shortSl)));
+
+    if (await tpslToggle.isChecked()) {
+      await tpslToggle.uncheck();
+    }
+    await closePositionMarket(page, 'BTCUSDT');
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('TRD-07: same-side ADD updates weighted entryPrice & quantity and reduceOnly PARTIAL_CLOSE records realized PnL + TradeHistory actions', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, undefined);
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 10);
+    await selectOrderType(page, 'MARKET');
+
+    // 1. OPEN 0.1 BTC LONG @ 95,000
+    const qtyInput = page.getByTestId('order-qty-input');
+    await qtyInput.fill('0.1');
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    await page.getByTestId('tab-positions').click();
+    const posRow = page
+      .locator('table tbody tr')
+      .filter({ has: page.getByTestId('position-close-btn-BTCUSDT') })
+      .first();
+    await expect(posRow).toBeVisible();
+    await expect(posRow).toContainText('0.100 BTC');
+
+    // 2. Move markPrice to 97,000 and ADD 0.1 BTC LONG -> qty 0.200, weighted entry 96,000.0
+    await setMockPrice(page, 'BTCUSDT', 97_000);
+    await expect(posRow).toContainText('97,000.0');
+
+    await qtyInput.fill('0.1');
+    const addPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await addPromise).status()).toBe(201);
+
+    await expect(posRow).toContainText('0.200 BTC');
+    await expect(posRow).toContainText('96,000.0');
+
+    // 3. Move markPrice to 98,000 and reduceOnly PARTIAL_CLOSE 50% (0.100 BTC) -> realized PnL +200.00
+    await setMockPrice(page, 'BTCUSDT', 98_000);
+    await expect(posRow).toContainText('98,000.0');
+
+    const reduceOnlyCheckbox = page.getByTestId('reduce-only-checkbox');
+    await reduceOnlyCheckbox.check();
+    await page.getByTestId('order-pct-50').click();
+    await expect(qtyInput).toHaveValue('0.100');
+
+    const partialPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-short-btn').click();
+    expect((await partialPromise).status()).toBe(201);
+
+    await expect(posRow).toContainText('0.100 BTC');
+
+    // 4. Verify OPEN, ADD, and PARTIAL_CLOSE rows in TradeHistoryTable
+    await page.getByTestId('tab-trade-history').click();
+    const tradeBody = page.locator('table tbody');
+    await expect(
+      tradeBody.locator('tr').filter({ hasText: 'BTCUSDT' }).filter({ hasText: '(OPEN)' }).first(),
+    ).toBeVisible();
+    await expect(
+      tradeBody.locator('tr').filter({ hasText: 'BTCUSDT' }).filter({ hasText: '(ADD)' }).first(),
+    ).toBeVisible();
+    const partialRow = tradeBody
+      .locator('tr')
+      .filter({ hasText: 'BTCUSDT' })
+      .filter({ hasText: '(PARTIAL_CLOSE)' })
+      .first();
+    await expect(partialRow).toBeVisible();
+    await expect(partialRow).toContainText('+200.00');
+
+    await reduceOnlyCheckbox.uncheck();
+    await page.getByTestId('tab-positions').click();
+    await closePositionMarket(page, 'BTCUSDT');
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+});
+
+test.describe('Chart Local Time Axis (Asia/Seoul)', () => {
+  test.use({ timezoneId: 'Asia/Seoul' });
+
+  test('TRD-06: #8 candle chart & legend render Asia/Seoul local time across crosshair hover and interval switch', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    const klines15mResPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/market/klines') &&
+        res.url().includes('interval=15m') &&
+        res.request().method() === 'GET',
+    );
+    await page.goto('/trade/BTCUSDT');
+    await expectChartRendered(page);
+
+    const klines15mRes = await klines15mResPromise;
+    expect(klines15mRes.status()).toBe(200);
+    const klines15m = (await klines15mRes.json()) as KlineApiPayload;
+    expect(klines15m.candles.length).toBeGreaterThan(10);
+    const latest15m = klines15m.candles[klines15m.candles.length - 1];
+    if (!latest15m) {
+      throw new Error('Missing latest 15m candle');
+    }
+
+    const legend = page.getByTestId('chart-candle-legend');
+    await expect(legend).toBeVisible();
+    const latest15mKst = formatTimestampInOffset(latest15m.time, 9 * 60);
+    const latest15mUtc = formatTimestampInOffset(latest15m.time, 0);
+    await expect(legend).toContainText(latest15mKst);
+    await expect(legend).not.toContainText(latest15mUtc);
+
+    const chartCanvases = page.locator('[data-testid="futures-chart-container"] canvas');
+    await expect
+      .poll(async () => chartCanvases.count())
+      .toBeGreaterThanOrEqual(2);
+
+    const count = await chartCanvases.count();
+    let plotBox: { x: number; y: number; width: number; height: number } | null = null;
+    let maxArea = 0;
+    for (let i = 0; i < count; i += 1) {
+      const box = await chartCanvases.nth(i).boundingBox();
+      expect(box).not.toBeNull();
+      if (box) {
+        expect(box.width).toBeGreaterThan(0);
+        expect(box.height).toBeGreaterThan(0);
+        const area = box.width * box.height;
+        if (area > maxArea) {
+          maxArea = area;
+          plotBox = box;
+        }
+      }
+    }
+    expect(plotBox).not.toBeNull();
+
+    const klines1mResPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/market/klines') &&
+        res.url().includes('interval=1m') &&
+        res.request().method() === 'GET',
+    );
+    await page.getByTestId('interval-btn-1m').click();
+    const klines1mRes = await klines1mResPromise;
+    expect(klines1mRes.status()).toBe(200);
+    const klines1m = (await klines1mRes.json()) as KlineApiPayload;
+    expect(klines1m.candles.length).toBeGreaterThan(10);
+    const latest1m = klines1m.candles[klines1m.candles.length - 1];
+    if (!latest1m) {
+      throw new Error('Missing latest 1m candle');
+    }
+
+    const latest1mKst = formatTimestampInOffset(latest1m.time, 9 * 60);
+    const latest1mUtc = formatTimestampInOffset(latest1m.time, 0);
+    await expect(legend).toBeVisible();
+    await expect(legend).toContainText(latest1mKst);
+    await expect(legend).not.toContainText(latest1mUtc);
+
+    const earlierKstSet = new Set(
+      klines1m.candles
+        .slice(0, -1)
+        .map((c) => formatTimestampInOffset(c.time, 9 * 60)),
+    );
+    if (plotBox) {
+      await page.mouse.move(
+        plotBox.x + plotBox.width * 0.35,
+        plotBox.y + plotBox.height * 0.45,
+        { steps: 5 },
+      );
+      await expect
+        .poll(async () => {
+          const text = await legend.innerText();
+          const match = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.exec(text);
+          return match !== null && earlierKstSet.has(match[0]);
+        })
+        .toBe(true);
+    }
+
+    const klines1hResPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/market/klines') &&
+        res.url().includes('interval=1h') &&
+        res.request().method() === 'GET',
+    );
+    await page.getByTestId('interval-btn-1h').click();
+    const klines1hRes = await klines1hResPromise;
+    expect(klines1hRes.status()).toBe(200);
+    const klines1h = (await klines1hRes.json()) as KlineApiPayload;
+    const latest1h = klines1h.candles[klines1h.candles.length - 1];
+    if (!latest1h) {
+      throw new Error('Missing latest 1h candle');
+    }
+
+    const latest1hKst = formatTimestampInOffset(latest1h.time, 9 * 60);
+    const latest1hUtc = formatTimestampInOffset(latest1h.time, 0);
+    await expect(legend).toContainText(latest1hKst);
+    await expect(legend).not.toContainText(latest1hUtc);
+
     diagnostics.assertNoUnexpectedErrors();
   });
 });

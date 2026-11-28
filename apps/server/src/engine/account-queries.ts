@@ -216,6 +216,28 @@ export async function queryPortfolioStats(
   };
 }
 
+export async function getUserLastResetAt(
+  prisma: PrismaClient,
+  userId: string,
+): Promise<Date | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { lastResetAt: true },
+  });
+  if (!user) {
+    throw new AppError(401, 'UNAUTHORIZED', '유효하지 않은 사용자 세션입니다.');
+  }
+  return user.lastResetAt;
+}
+
+interface LeaderboardTradeAggRow {
+  userId: string;
+  realizedPnl: number | string | null;
+  totalTrades: bigint | number | null;
+  closingTrades: bigint | number | null;
+  winCount: bigint | number | null;
+}
+
 export async function queryLeaderboard(
   prisma: PrismaClient,
   marketHub: MarketHub,
@@ -223,42 +245,45 @@ export async function queryLeaderboard(
   limit: number,
   currentUserId: string | null,
 ): Promise<LeaderboardResponse> {
-  const users = await prisma.user.findMany({
-    include: {
-      positions: true,
-      trades: {
-        select: {
-          action: true,
-          realizedPnl: true,
-          createdAt: true,
-        },
+  const [users, tradeAggRows] = await Promise.all([
+    prisma.user.findMany({
+      select: {
+        id: true,
+        nickname: true,
+        walletBalance: true,
+        initialBalance: true,
+        resetCount: true,
+        positions: true,
       },
-    },
-  });
+    }),
+    prisma.$queryRaw<LeaderboardTradeAggRow[]>`
+      SELECT
+        u."id" AS "userId",
+        COALESCE(SUM(t."realizedPnl"), 0.0) AS "realizedPnl",
+        COUNT(t."id") AS "totalTrades",
+        COALESCE(SUM(CASE WHEN t."action" IN ('PARTIAL_CLOSE', 'CLOSE', 'LIQUIDATION') THEN 1 ELSE 0 END), 0) AS "closingTrades",
+        COALESCE(SUM(CASE WHEN t."action" IN ('PARTIAL_CLOSE', 'CLOSE', 'LIQUIDATION') AND t."realizedPnl" > 0 THEN 1 ELSE 0 END), 0) AS "winCount"
+      FROM "User" u
+      LEFT JOIN "Trade" t
+        ON t."userId" = u."id"
+       AND (u."lastResetAt" IS NULL OR t."createdAt" > u."lastResetAt")
+      GROUP BY u."id"
+    `,
+  ]);
 
+  const aggByUserId = new Map(tradeAggRows.map((row) => [row.userId, row]));
   const markPrices = marketHub.getMarkPrices();
 
   const rawEntries: Array<Omit<LeaderboardEntryDto, 'rank'>> = users.map(
     (user) => {
-      const relevantTrades = user.lastResetAt
-        ? user.trades.filter(
-            (t) => t.createdAt.getTime() > user.lastResetAt!.getTime(),
-          )
-        : user.trades;
-
-      const realizedPnl = roundUsdt(
-        relevantTrades.reduce((acc, t) => acc + t.realizedPnl, 0),
-      );
-      const closing = relevantTrades.filter(
-        (t) =>
-          t.action === 'PARTIAL_CLOSE' ||
-          t.action === 'CLOSE' ||
-          t.action === 'LIQUIDATION',
-      );
-      const winCount = closing.filter((t) => t.realizedPnl > 0).length;
+      const agg = aggByUserId.get(user.id);
+      const realizedPnl = roundUsdt(Number(agg?.realizedPnl ?? 0));
+      const totalTrades = Number(agg?.totalTrades ?? 0);
+      const closingTrades = Number(agg?.closingTrades ?? 0);
+      const winCount = Number(agg?.winCount ?? 0);
       const winRate =
-        closing.length > 0
-          ? roundToDecimals((winCount / closing.length) * 100, 2)
+        closingTrades > 0
+          ? roundToDecimals((winCount / closingTrades) * 100, 2)
           : 0;
 
       const computed = calculateAccountMetrics({
@@ -280,7 +305,7 @@ export async function queryLeaderboard(
         realizedPnl,
         roiPercent: computed.account.roiPercent,
         winRate,
-        totalTrades: relevantTrades.length,
+        totalTrades,
         resetCount: user.resetCount,
         ...(currentUserId === user.id ? { isMe: true } : {}),
       };

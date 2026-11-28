@@ -6,6 +6,7 @@ interface LeverageModalProps {
   isOpen: boolean;
   symbol: SymbolCode;
   currentLeverage: number;
+  hasOpenPosition?: boolean;
   isSubmitting: boolean;
   errorMessage: string | null;
   onConfirm: (leverage: number) => Promise<void>;
@@ -18,6 +19,7 @@ export function LeverageModal({
   isOpen,
   symbol,
   currentLeverage,
+  hasOpenPosition = false,
   isSubmitting,
   errorMessage,
   onConfirm,
@@ -110,8 +112,20 @@ export function LeverageModal({
             ))}
           </div>
 
+          {hasOpenPosition && (
+            <p
+              data-testid="leverage-position-notice"
+              className="rounded-md border border-[#F0B90B]/40 bg-[#F0B90B]/10 px-3 py-2 text-xs text-[#F0B90B]"
+            >
+              현재 심볼에 열린 포지션이 있어 레버리지 변경이 제한될 수 있습니다.
+            </p>
+          )}
+
           {errorMessage && (
-            <p className="rounded-md border border-[#F6465D]/40 bg-[#F6465D]/10 px-3 py-2 text-xs text-[#F6465D]">
+            <p
+              data-testid="leverage-error"
+              className="rounded-md border border-[#F6465D]/40 bg-[#F6465D]/10 px-3 py-2 text-xs text-[#F6465D]"
+            >
               {errorMessage}
             </p>
           )}

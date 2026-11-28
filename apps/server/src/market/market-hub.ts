@@ -1,5 +1,6 @@
 import {
   SYMBOLS,
+  SYMBOL_SPECS,
   type CandleDto,
   type FeedSource,
   type KlineInterval,
@@ -35,6 +36,8 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
   private mockFeed: MockMarketFeed | null = null;
   private started = false;
   private fallbackPromise: Promise<void> | null = null;
+  private readonly wiredFeeds = new WeakSet<IMarketFeed>();
+  private binanceStatusWired = false;
 
   constructor(options: MarketHubOptions) {
     super();
@@ -49,11 +52,14 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
     } else {
       this.binanceFeed = new BinanceFeed(this.binanceOptions);
       this.activeFeed = this.binanceFeed;
-      this.feedSource = 'BINANCE_LIVE';
+      this.feedSource = 'CONNECTING';
     }
   }
 
   private wireFeedEvents(feed: IMarketFeed): void {
+    if (this.wiredFeeds.has(feed)) return;
+    this.wiredFeeds.add(feed);
+
     feed.on('tick', (payload) => {
       if (
         this.activeFeed === feed &&
@@ -93,11 +99,26 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
     return this.mockFeed;
   }
 
+  private updateLiveFeedSource(next: FeedSource, reason?: string): void {
+    if (this.feedSource === next) return;
+    this.feedSource = next;
+    this.emit(
+      'statusChange',
+      reason !== undefined ? { feedSource: next, reason } : { feedSource: next },
+    );
+    if (next === 'BINANCE_LIVE' && this.binanceFeed) {
+      for (const ticker of this.binanceFeed.getAllTickers()) {
+        this.emit('ticker', ticker);
+      }
+    }
+  }
+
   private async activateFallback(reason?: string): Promise<void> {
     if (
       this.feedSource === 'SIMULATED_FALLBACK' &&
       this.mockFeed &&
-      this.activeFeed === this.mockFeed
+      this.activeFeed === this.mockFeed &&
+      this.mockFeed.isConnected()
     ) {
       return;
     }
@@ -109,13 +130,25 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
       const mock = this.ensureMockFeed();
       if (this.binanceFeed) {
         const prices: Partial<Record<SymbolCode, number>> = {};
+        const bootstrapped = this.binanceFeed.isBootstrapped();
         for (const ticker of this.binanceFeed.getAllTickers()) {
-          prices[ticker.symbol] = ticker.markPrice;
+          if (
+            bootstrapped ||
+            ticker.markPrice !== SYMBOL_SPECS[ticker.symbol].defaultReferencePrice ||
+            this.mockOptions.initialPrices?.[ticker.symbol] === undefined
+          ) {
+            prices[ticker.symbol] = ticker.markPrice;
+          }
         }
         mock.seedPrices(prices);
       }
       await mock.start();
-      if (!this.started) {
+      if (
+        !this.started ||
+        (this.binanceFeed &&
+          this.binanceFeed.isConnected() &&
+          this.binanceFeed.isBootstrapped())
+      ) {
         await mock.stop();
         return;
       }
@@ -143,8 +176,28 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
 
   private async activateLive(): Promise<void> {
     if (!this.binanceFeed) return;
+    if (this.fallbackPromise) {
+      await this.fallbackPromise;
+    }
+    if (
+      !this.started ||
+      !this.binanceFeed.isConnected() ||
+      !this.binanceFeed.isBootstrapped()
+    ) {
+      return;
+    }
     if (this.mockFeed) {
       await this.mockFeed.stop();
+    }
+    if (!this.started) {
+      return;
+    }
+    if (
+      !this.binanceFeed.isConnected() ||
+      !this.binanceFeed.isBootstrapped()
+    ) {
+      await this.activateFallback('Binance disconnected during switch');
+      return;
     }
     const changed =
       this.feedSource !== 'BINANCE_LIVE' || this.activeFeed !== this.binanceFeed;
@@ -172,44 +225,112 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
     }
 
     const binance = this.binanceFeed!;
+    this.activeFeed = binance;
+    this.feedSource = 'CONNECTING';
     this.wireFeedEvents(binance);
 
-    if (this.mode === 'auto') {
-      binance.on('statusChange', (ev) => {
-        if (!this.started) return;
-        if (!ev.connected && this.activeFeed !== this.mockFeed) {
-          void this.activateFallback(ev.reason);
-        } else if (ev.connected && this.activeFeed !== binance) {
-          void this.activateLive();
-        }
-      });
+    if (!this.binanceStatusWired) {
+      this.binanceStatusWired = true;
+      if (this.mode === 'auto') {
+        binance.on('statusChange', (ev) => {
+          if (!this.started) return;
+          if (!ev.connected && this.activeFeed !== this.mockFeed) {
+            void this.activateFallback(ev.reason);
+          } else if (
+            ev.connected &&
+            binance.isBootstrapped() &&
+            (this.activeFeed !== binance || this.feedSource !== 'BINANCE_LIVE')
+          ) {
+            void this.activateLive();
+          }
+        });
+      } else {
+        binance.on('statusChange', (ev) => {
+          if (!this.started) return;
+          if (ev.connected && binance.isConnected() && binance.isBootstrapped()) {
+            this.activeFeed = binance;
+            this.updateLiveFeedSource('BINANCE_LIVE');
+          } else if (!ev.connected) {
+            this.updateLiveFeedSource('DISCONNECTED', ev.reason);
+          }
+        });
+      }
     }
 
     try {
       await binance.start();
-      if (binance.isConnected()) {
-        this.activeFeed = binance;
-        this.feedSource = 'BINANCE_LIVE';
+      if (!this.started) return;
+      if (binance.isConnected() && binance.isBootstrapped()) {
+        if (this.mode === 'auto') {
+          await this.activateLive();
+        } else {
+          this.activeFeed = binance;
+          this.updateLiveFeedSource('BINANCE_LIVE');
+        }
       } else if (this.mode === 'auto') {
         await this.activateFallback('Binance feed did not report connected');
+      } else {
+        this.updateLiveFeedSource('DISCONNECTED', 'Binance feed is not ready');
       }
     } catch (err) {
+      if (!this.started) return;
+      const reason = err instanceof Error ? err.message : 'Binance unavailable';
       if (this.mode === 'auto') {
-        const reason = err instanceof Error ? err.message : 'Binance unavailable';
         await this.activateFallback(reason);
+      } else {
+        // In 'live' mode, BinanceFeed continues exponential backoff reconnects in background.
+        this.updateLiveFeedSource('DISCONNECTED', reason);
       }
-      // In 'live' mode, BinanceFeed continues exponential backoff reconnects in background.
     }
   }
 
   async stop(): Promise<void> {
     this.started = false;
+    if (this.mode === 'live') {
+      this.feedSource = 'DISCONNECTED';
+    } else if (this.mode === 'auto' && this.binanceFeed) {
+      this.activeFeed = this.binanceFeed;
+      this.feedSource = 'CONNECTING';
+    }
     await Promise.all([this.binanceFeed?.stop(), this.mockFeed?.stop()]);
     this.removeAllListeners();
   }
 
+  getMode(): MarketMode {
+    return this.mode;
+  }
+
   getFeedSource(): FeedSource {
     return this.feedSource;
+  }
+
+  isReadyForTrading(): boolean {
+    if (this.mode === 'mock') return true;
+    if (!this.started) return false;
+    if (this.mode === 'auto') {
+      if (this.feedSource === 'SIMULATED_FALLBACK') {
+        return Boolean(this.mockFeed?.isConnected());
+      }
+      if (this.feedSource === 'BINANCE_LIVE') {
+        return Boolean(
+          this.binanceFeed?.isConnected() && this.binanceFeed?.isBootstrapped(),
+        );
+      }
+      return false;
+    }
+    return (
+      this.feedSource === 'BINANCE_LIVE' &&
+      Boolean(this.binanceFeed?.isConnected() && this.binanceFeed?.isBootstrapped())
+    );
+  }
+
+  isLiquidationMonitoringActive(): boolean {
+    if (this.mode === 'mock') return true;
+    return (
+      this.started &&
+      this.feedSource === 'BINANCE_LIVE' &&
+      Boolean(this.binanceFeed?.isConnected() && this.binanceFeed?.isBootstrapped())
+    );
   }
 
   getMockFeed(): MockMarketFeed | null {

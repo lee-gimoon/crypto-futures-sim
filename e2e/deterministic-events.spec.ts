@@ -53,7 +53,9 @@ test.describe('Deterministic Live-Tick Events (LIMIT Fill, TP/SL Trigger, Liquid
     // Inject markPrice drop to resting LIMIT price -> triggers Maker auto-fill + WS USER_EVENT
     await setMockPrice(page, 'BTCUSDT', 93_000);
 
-    await expect(page.getByTestId('toast-info').first()).toBeVisible();
+    await expect(
+      page.getByTestId('toast-info').filter({ hasText: '지정가 주문 체결' }).first(),
+    ).toBeVisible();
     await expect(page.getByTestId('cancel-order-btn')).toHaveCount(0);
 
     await page.getByTestId('tab-positions').click();
@@ -169,6 +171,51 @@ test.describe('Deterministic Live-Tick Events (LIMIT Fill, TP/SL Trigger, Liquid
         .filter({ hasText: 'LIQUIDATION' })
         .first(),
     ).toBeVisible();
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('DET-04: STOP_MARKET SL auto-triggers via injected markPrice gap, emits toast-warning, closes position & records CLOSE trade', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, createUniqueUser('det4'));
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 10);
+    await selectOrderType(page, 'MARKET');
+
+    await page.getByTestId('order-qty-input').fill('0.1');
+    await page.getByTestId('tpsl-toggle').check();
+    await page.getByTestId('order-tp-input').fill(formatTickPrice('BTCUSDT', 97_000));
+    await page.getByTestId('order-sl-input').fill(formatTickPrice('BTCUSDT', 93_000));
+
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    await page.getByTestId('tab-positions').click();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toBeVisible();
+
+    // Gap markPrice below SL 93,000 -> triggers STOP_MARKET SL @ 92,500 (-250 gross minus Taker fees)
+    await setMockPrice(page, 'BTCUSDT', 92_500);
+
+    await expect(
+      page.getByTestId('toast-warning').filter({ hasText: '손절(SL) 트리거 체결' }).first(),
+    ).toBeVisible();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toHaveCount(0);
+
+    await page.getByTestId('tab-trade-history').click();
+    const closeRow = page
+      .locator('table tbody tr')
+      .filter({ hasText: 'BTCUSDT' })
+      .filter({ hasText: 'CLOSE' })
+      .first();
+    await expect(closeRow).toBeVisible();
+    expect((await closeRow.innerText()).replace(/,/g, '')).toContain('92500');
 
     diagnostics.assertNoUnexpectedErrors();
   });

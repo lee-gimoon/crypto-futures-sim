@@ -1,5 +1,9 @@
-import { useState } from 'react';
-import { SYMBOL_SPECS, type EnrichedPositionDto } from '@crypto-futures-sim/shared';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  SYMBOL_SPECS,
+  type EnrichedPositionDto,
+  type SymbolCode,
+} from '@crypto-futures-sim/shared';
 import { ApiError } from '../../lib/api-client';
 import {
   formatPercent,
@@ -19,9 +23,22 @@ export function PositionsTable() {
   const updatePositionTpSl = useTradingStore((s) => s.updatePositionTpSl);
   const addToast = useTradingStore((s) => s.addToast);
 
-  const [editingPosition, setEditingPosition] =
-    useState<EnrichedPositionDto | null>(null);
+  const [editingSymbol, setEditingSymbol] = useState<SymbolCode | null>(null);
   const [closingSymbol, setClosingSymbol] = useState<string | null>(null);
+
+  const editingPosition = useMemo(
+    () =>
+      editingSymbol
+        ? positions.find((p) => p.symbol === editingSymbol) ?? null
+        : null,
+    [positions, editingSymbol],
+  );
+
+  useEffect(() => {
+    if (editingSymbol && !editingPosition) {
+      setEditingSymbol(null);
+    }
+  }, [editingSymbol, editingPosition]);
 
   const handleClosePosition = async (pos: EnrichedPositionDto) => {
     setClosingSymbol(pos.symbol);
@@ -138,7 +155,7 @@ export function PositionsTable() {
                       <button
                         type="button"
                         data-testid={`position-tpsl-btn-${pos.symbol}`}
-                        onClick={() => setEditingPosition(pos)}
+                        onClick={() => setEditingSymbol(pos.symbol)}
                         className="rounded border border-[#2B3139] bg-[#0B0E11] px-2 py-1 text-[11px] font-medium text-[#EAECEF] transition hover:border-[#F0B90B]/60 hover:text-[#F0B90B]"
                       >
                         TP/SL
@@ -175,7 +192,7 @@ export function PositionsTable() {
             symbol,
           });
         }}
-        onClose={() => setEditingPosition(null)}
+        onClose={() => setEditingSymbol(null)}
       />
     </>
   );

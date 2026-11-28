@@ -14,7 +14,11 @@ export type OrderStatus =
 export type TradeAction = 'OPEN' | 'ADD' | 'PARTIAL_CLOSE' | 'CLOSE' | 'LIQUIDATION';
 export type FeeRole = 'MAKER' | 'TAKER' | 'LIQUIDATION';
 export type LedgerType = 'INITIAL_SEED' | 'REALIZED_PNL' | 'FEE' | 'LIQUIDATION' | 'RESET';
-export type FeedSource = 'BINANCE_LIVE' | 'SIMULATED_FALLBACK';
+export type FeedSource =
+  | 'BINANCE_LIVE'
+  | 'SIMULATED_FALLBACK'
+  | 'CONNECTING'
+  | 'DISCONNECTED';
 export type LeaderboardSortBy = 'roi' | 'realizedPnl' | 'winRate';
 export type UserEventType = 'ORDER_FILLED' | 'TPSL_TRIGGERED' | 'LIQUIDATION';
 
@@ -23,6 +27,7 @@ export type ApiErrorCode =
   | 'UNAUTHORIZED'
   | 'CONFLICT'
   | 'NOT_FOUND'
+  | 'MARKET_UNAVAILABLE'
   | 'INSUFFICIENT_MARGIN'
   | 'INVALID_ORDER'
   | 'INVALID_TPSL'
@@ -38,7 +43,7 @@ export interface ApiErrorResponse {
 }
 
 export interface HealthResponse {
-  ok: true;
+  ok: boolean;
   feedSource: FeedSource;
   uptimeSec: number;
   symbols: SymbolCode[];

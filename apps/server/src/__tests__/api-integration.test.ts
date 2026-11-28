@@ -1,8 +1,10 @@
-import { execSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
@@ -43,7 +45,10 @@ import type {
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { getPrisma } from '../db/prisma.js';
+import { queryLeaderboard } from '../engine/account-queries.js';
 import { MarketHub } from '../market/market-hub.js';
+
+const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(__dirname, '..', '..');
@@ -149,11 +154,17 @@ describe('API & WebSocket Layer 2 integration tests', () => {
   }
 
   beforeAll(async () => {
-    execSync('npx prisma db push --skip-generate', {
-      cwd: serverRoot,
-      env: { ...process.env, DATABASE_URL: dbUrl },
-      stdio: 'pipe',
-    });
+    const prismaBin = createRequire(import.meta.url).resolve(
+      'prisma/build/index.js',
+    );
+    await execFileAsync(
+      process.execPath,
+      [prismaBin, 'db', 'push', '--skip-generate'],
+      {
+        cwd: serverRoot,
+        env: { ...process.env, DATABASE_URL: dbUrl },
+      },
+    );
 
     prisma = getPrisma(dbUrl);
     marketHub = new MarketHub({
@@ -165,6 +176,7 @@ describe('API & WebSocket Layer 2 integration tests', () => {
     app = await buildApp({
       config: loadConfig({
         ...process.env,
+        JWT_SECRET: 'test-jwt-secret-key-at-least-32-chars',
         MARKET_MODE: 'mock',
         NODE_ENV: 'test',
         DATABASE_URL: dbUrl,
@@ -173,7 +185,7 @@ describe('API & WebSocket Layer 2 integration tests', () => {
       prisma,
       marketHub,
     });
-  }, 30_000);
+  }, 60_000);
 
   beforeEach(async () => {
     await prisma.user.deleteMany();
@@ -835,6 +847,7 @@ describe('API & WebSocket Layer 2 integration tests', () => {
     const testApp = await buildApp({
       config: loadConfig({
         ...process.env,
+        JWT_SECRET: 'test-jwt-secret-key-at-least-32-chars',
         MARKET_MODE: 'mock',
         NODE_ENV: 'test',
         DATABASE_URL: dbUrl,
@@ -1093,5 +1106,640 @@ describe('API & WebSocket Layer 2 integration tests', () => {
       ws2.ws.terminate();
       wsPub.ws.terminate();
     }
+  });
+
+  it('returns 404 NOT_FOUND ApiErrorResponse for unknown routes (#11.1)', async () => {
+    const getUnknown = await app.inject({
+      method: 'GET',
+      url: '/api/nonexistent-endpoint',
+    });
+    expect(getUnknown.statusCode).toBe(404);
+    expect(getUnknown.json()).toEqual({
+      error: {
+        code: 'NOT_FOUND',
+        message: expect.any(String),
+      },
+    });
+
+    const postUnknown = await app.inject({
+      method: 'POST',
+      url: '/unknown/route',
+      payload: { hello: 'world' },
+    });
+    expect(postUnknown.statusCode).toBe(404);
+    expect(postUnknown.json()).toEqual({
+      error: {
+        code: 'NOT_FOUND',
+        message: expect.any(String),
+      },
+    });
+  });
+
+  it('enforces HTTP 503 MARKET_UNAVAILABLE, 409 POSITION_EXISTS on leverage change, and 400 INVALID_ORDER on closing order with TP/SL (#4, #5, #6, #11.2)', async () => {
+    const { cookie } = await registerUser('httperrs@example.com', 'httperrs');
+
+    const openRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie },
+      payload: {
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.1,
+      },
+    });
+    expect(openRes.statusCode).toBe(201);
+
+    // #5: Changing leverage while position is open -> 409 POSITION_EXISTS
+    const levConflict = await app.inject({
+      method: 'PATCH',
+      url: '/api/account/preferences',
+      headers: { cookie },
+      payload: { symbol: 'BTCUSDT', leverage: 20 },
+    });
+    expect(levConflict.statusCode).toBe(409);
+    expect(levConflict.json<{ error: { code: string } }>().error.code).toBe(
+      'POSITION_EXISTS',
+    );
+
+    // #11.2: Non-reduceOnly reducing/closing order with TP/SL -> 400 INVALID_ORDER
+    const closeTpSlErr = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie },
+      payload: {
+        symbol: 'BTCUSDT',
+        side: 'SELL',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.05,
+        reduceOnly: false,
+        stopLossPrice: 96000,
+      },
+    });
+    expect(closeTpSlErr.statusCode).toBe(400);
+    expect(closeTpSlErr.json<{ error: { code: string } }>().error.code).toBe(
+      'INVALID_ORDER',
+    );
+
+    // #4/#6: MarketHub not ready -> 503 MARKET_UNAVAILABLE
+    const readySpy = vi
+      .spyOn(marketHub, 'isReadyForTrading')
+      .mockReturnValue(false);
+    try {
+      const order503 = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie },
+        payload: {
+          symbol: 'ETHUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+        },
+      });
+      expect(order503.statusCode).toBe(503);
+      expect(order503.json<{ error: { code: string } }>().error.code).toBe(
+        'MARKET_UNAVAILABLE',
+      );
+
+      const close503 = await app.inject({
+        method: 'POST',
+        url: '/api/positions/BTCUSDT/close',
+        headers: { cookie },
+        payload: {},
+      });
+      expect(close503.statusCode).toBe(503);
+      expect(close503.json<{ error: { code: string } }>().error.code).toBe(
+        'MARKET_UNAVAILABLE',
+      );
+
+      const tpsl503 = await app.inject({
+        method: 'PATCH',
+        url: '/api/positions/BTCUSDT/tpsl',
+        headers: { cookie },
+        payload: { takeProfitPrice: 99000, stopLossPrice: null },
+      });
+      expect(tpsl503.statusCode).toBe(503);
+      expect(tpsl503.json<{ error: { code: string } }>().error.code).toBe(
+        'MARKET_UNAVAILABLE',
+      );
+    } finally {
+      readySpy.mockRestore();
+    }
+  });
+
+  it('aggregates leaderboard via SQL without loading user.trades or passwordHash, preserving pre/post-reset and breakeven semantics (#10)', async () => {
+    const uZero = await registerUser('lbzero@example.com', 'lbzero');
+    const uMixed = await registerUser('lbmixed@example.com', 'lbmixed');
+    const uReset = await registerUser('lbreset@example.com', 'lbreset');
+
+    // uReset: pre-reset win (+200), then reset, then 1 win (+100)
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie: uReset.cookie },
+      payload: {
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.1,
+      },
+    });
+    marketHub.setPrice('BTCUSDT', 97000);
+    await app.services.liquidationMonitor.waitForPending();
+    await app.inject({
+      method: 'POST',
+      url: '/api/positions/BTCUSDT/close',
+      headers: { cookie: uReset.cookie },
+      payload: {},
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/account/reset',
+      headers: { cookie: uReset.cookie },
+    });
+
+    marketHub.setPrice('BTCUSDT', 95000);
+    await app.services.liquidationMonitor.waitForPending();
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie: uReset.cookie },
+      payload: {
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.1,
+      },
+    });
+    marketHub.setPrice('BTCUSDT', 96000);
+    await app.services.liquidationMonitor.waitForPending();
+    await app.inject({
+      method: 'POST',
+      url: '/api/positions/BTCUSDT/close',
+      headers: { cookie: uReset.cookie },
+      payload: {},
+    });
+
+    // uMixed: 1 breakeven close (0), 1 winning close (+100), 1 losing close (-50) -> winRate = 33.33%, realizedPnl = 50, totalTrades = 6
+    marketHub.setPrice('ETHUSDT', 3400);
+    await app.services.liquidationMonitor.waitForPending();
+    // Breakeven close
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie: uMixed.cookie },
+      payload: {
+        symbol: 'ETHUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 1,
+      },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/positions/ETHUSDT/close',
+      headers: { cookie: uMixed.cookie },
+      payload: {},
+    });
+    // Winning close (+100)
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie: uMixed.cookie },
+      payload: {
+        symbol: 'ETHUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 1,
+      },
+    });
+    marketHub.setPrice('ETHUSDT', 3500);
+    await app.services.liquidationMonitor.waitForPending();
+    await app.inject({
+      method: 'POST',
+      url: '/api/positions/ETHUSDT/close',
+      headers: { cookie: uMixed.cookie },
+      payload: {},
+    });
+    // Losing close (-50)
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie: uMixed.cookie },
+      payload: {
+        symbol: 'ETHUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 1,
+      },
+    });
+    marketHub.setPrice('ETHUSDT', 3450);
+    await app.services.liquidationMonitor.waitForPending();
+    await app.inject({
+      method: 'POST',
+      url: '/api/positions/ETHUSDT/close',
+      headers: { cookie: uMixed.cookie },
+      payload: {},
+    });
+
+    const capturedFindManyArgs: unknown[] = [];
+    let rawQueryCount = 0;
+    const proxiedPrisma = new Proxy(prisma, {
+      get(target, prop, receiver) {
+        if (prop === '$queryRaw') {
+          return (...args: unknown[]) => {
+            rawQueryCount += 1;
+            return (target.$queryRaw as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === 'user') {
+          const userDelegate = target.user;
+          return new Proxy(userDelegate, {
+            get(uTarget, uProp) {
+              if (uProp === 'findMany') {
+                return (args: unknown) => {
+                  capturedFindManyArgs.push(args);
+                  return uTarget.findMany(args as never);
+                };
+              }
+              const val = Reflect.get(uTarget, uProp);
+              return typeof val === 'function' ? val.bind(uTarget) : val;
+            },
+          });
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+
+    const lbWinRes = await app.inject({
+      method: 'GET',
+      url: '/api/leaderboard?sortBy=winRate&limit=10',
+      headers: { cookie: uZero.cookie },
+    });
+    expect(lbWinRes.statusCode).toBe(200);
+    const lbWin = lbWinRes.json<LeaderboardResponse>();
+
+    const spyLb = await queryLeaderboard(
+      proxiedPrisma,
+      marketHub,
+      'winRate',
+      10,
+      uZero.body.user.id,
+    );
+    expect(spyLb.entries).toEqual(lbWin.entries);
+    expect(rawQueryCount).toBe(1);
+    expect(capturedFindManyArgs).toHaveLength(1);
+    const findManyArg = capturedFindManyArgs[0] as
+      | { include?: Record<string, unknown>; select?: Record<string, unknown> }
+      | undefined;
+    expect(findManyArg?.include).toBeUndefined();
+    expect(findManyArg?.select?.trades).toBeUndefined();
+    expect(findManyArg?.select?.passwordHash).toBeUndefined();
+    expect(findManyArg?.select?.email).toBeUndefined();
+
+    const resetEntry = lbWin.entries.find((e) => e.nickname === 'lbreset');
+    const mixedEntry = lbWin.entries.find((e) => e.nickname === 'lbmixed');
+    const zeroEntry = lbWin.entries.find((e) => e.nickname === 'lbzero');
+
+    expect(resetEntry?.realizedPnl).toBe(100);
+    expect(resetEntry?.winRate).toBe(100);
+    expect(resetEntry?.totalTrades).toBe(2);
+    expect(resetEntry?.resetCount).toBe(1);
+
+    expect(mixedEntry?.realizedPnl).toBe(50);
+    expect(mixedEntry?.winRate).toBe(33.33);
+    expect(mixedEntry?.totalTrades).toBe(6);
+
+    expect(zeroEntry?.realizedPnl).toBe(0);
+    expect(zeroEntry?.winRate).toBe(0);
+    expect(zeroEntry?.totalTrades).toBe(0);
+    expect(lbWin.myRank?.nickname).toBe('lbzero');
+    expect(lbWin.myRank?.rank).toBe(3);
+
+    const lbPnlRes = await app.inject({
+      method: 'GET',
+      url: '/api/leaderboard?sortBy=realizedPnl&limit=10',
+    });
+    expect(lbPnlRes.statusCode).toBe(200);
+    const lbPnl = lbPnlRes.json<LeaderboardResponse>();
+    expect(lbPnl.entries.map((e) => e.nickname)).toEqual([
+      'lbreset',
+      'lbmixed',
+      'lbzero',
+    ]);
+  });
+
+  it('filters GET /api/orders and GET /api/trades after lastResetAt while keeping ledger unfiltered and post-reset orders visible under frozen clock (#11.5)', async () => {
+    // 1. Normal clock: pre-reset filled MARKET + OPEN LIMIT canceled by reset must both be hidden after reset
+    const { cookie } = await registerUser('postreset@example.com', 'postreset');
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie },
+      payload: {
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.1,
+      },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { cookie },
+      payload: {
+        symbol: 'ETHUSDT',
+        side: 'BUY',
+        type: 'LIMIT',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.5,
+        price: 3000,
+      },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/positions/BTCUSDT/close',
+      headers: { cookie },
+      payload: { quantity: 0.05 },
+    });
+
+    const resetRes = await app.inject({
+      method: 'POST',
+      url: '/api/account/reset',
+      headers: { cookie },
+    });
+    expect(resetRes.statusCode).toBe(200);
+
+    const openAfterReset = await app.inject({
+      method: 'GET',
+      url: '/api/orders?status=OPEN',
+      headers: { cookie },
+    });
+    expect(openAfterReset.json<ListOrdersResponse>().orders).toHaveLength(0);
+
+    const histAfterReset = await app.inject({
+      method: 'GET',
+      url: '/api/orders?status=HISTORY',
+      headers: { cookie },
+    });
+    expect(histAfterReset.json<ListOrdersResponse>().orders).toHaveLength(0);
+
+    const tradesAfterReset = await app.inject({
+      method: 'GET',
+      url: '/api/trades',
+      headers: { cookie },
+    });
+    expect(tradesAfterReset.json<ListTradesResponse>().trades).toHaveLength(0);
+
+    const ledgerAfterReset = await app.inject({
+      method: 'GET',
+      url: '/api/account/ledger?limit=50',
+      headers: { cookie },
+    });
+    const ledgerTypes = ledgerAfterReset
+      .json<LedgerResponse>()
+      .entries.map((e) => e.type);
+    expect(ledgerTypes).toContain('INITIAL_SEED');
+    expect(ledgerTypes).toContain('RESET');
+
+    // 2. Frozen clock: pre-reset monotonic bumps push lastResetAt ahead of Date.now();
+    // immediate post-reset orders (LIMIT, MARKET, TP/SL, closePosition) must still be visible!
+    const frozenMs = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(frozenMs);
+    try {
+      const { cookie: frozenCookie } = await registerUser(
+        'frozenreset@example.com',
+        'frozenreset',
+      );
+
+      await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie: frozenCookie },
+        payload: {
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+        },
+      });
+      await app.inject({
+        method: 'POST',
+        url: '/api/positions/BTCUSDT/close',
+        headers: { cookie: frozenCookie },
+        payload: {},
+      });
+      await app.inject({
+        method: 'POST',
+        url: '/api/account/reset',
+        headers: { cookie: frozenCookie },
+      });
+
+      // Immediately after reset in the exact same frozen millisecond:
+      const postLimit = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie: frozenCookie },
+        payload: {
+          symbol: 'ETHUSDT',
+          side: 'BUY',
+          type: 'LIMIT',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.5,
+          price: 3000,
+        },
+      });
+      expect(postLimit.statusCode).toBe(201);
+
+      const postMarket = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie: frozenCookie },
+        payload: {
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+        },
+      });
+      expect(postMarket.statusCode).toBe(201);
+
+      const postTpSl = await app.inject({
+        method: 'PATCH',
+        url: '/api/positions/BTCUSDT/tpsl',
+        headers: { cookie: frozenCookie },
+        payload: { takeProfitPrice: 99000, stopLossPrice: null },
+      });
+      expect(postTpSl.statusCode).toBe(200);
+
+      const postClose = await app.inject({
+        method: 'POST',
+        url: '/api/positions/BTCUSDT/close',
+        headers: { cookie: frozenCookie },
+        payload: {},
+      });
+      expect(postClose.statusCode).toBe(200);
+
+      const frozenOpen = await app.inject({
+        method: 'GET',
+        url: '/api/orders?status=OPEN',
+        headers: { cookie: frozenCookie },
+      });
+      // ETHUSDT resting LIMIT + BTCUSDT TP order (canceled by closePosition? Wait: TP is canceled by closePosition, so ETHUSDT LIMIT remains OPEN!)
+      expect(frozenOpen.json<ListOrdersResponse>().orders).toHaveLength(1);
+      expect(frozenOpen.json<ListOrdersResponse>().orders[0]?.symbol).toBe(
+        'ETHUSDT',
+      );
+
+      const frozenHist = await app.inject({
+        method: 'GET',
+        url: '/api/orders?status=HISTORY',
+        headers: { cookie: frozenCookie },
+      });
+      const frozenHistOrders = frozenHist.json<ListOrdersResponse>().orders;
+      // Post-reset MARKET open, TP order (canceled on close), closePosition order -> 3 orders, 0 pre-reset orders
+      expect(frozenHistOrders).toHaveLength(3);
+
+      const frozenTrades = await app.inject({
+        method: 'GET',
+        url: '/api/trades',
+        headers: { cookie: frozenCookie },
+      });
+      expect(frozenTrades.json<ListTradesResponse>().trades).toHaveLength(2);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('T5-06: orders winRate and roi leaderboard tie-breakers deterministically (totalTrades, roiPercent, totalEquity, nickname) (#10)', async () => {
+    const moreTrades = await registerUser('moretrades@example.com', 'z_more');
+    const higherRoi = await registerUser('higherroi@example.com', 'z_high');
+    const alphaWin = await registerUser('alphawin@example.com', 'alpha_win');
+    const betaWin = await registerUser('betawin@example.com', 'beta_win');
+    const eqHigh = await registerUser('eqhigh@example.com', 'z_eq20k');
+    await registerUser('alphaeq@example.com', 'alpha_eq');
+    await registerUser('betaeq@example.com', 'beta_eq');
+
+    const seedWinTrades = async (
+      userId: string,
+      pairCount: number,
+      pnlPerClose: number,
+      walletBalance: number,
+    ) => {
+      await prisma.user.update({
+        where: { id: userId },
+        data: { walletBalance },
+      });
+      for (let i = 0; i < pairCount; i++) {
+        await prisma.trade.create({
+          data: {
+            userId,
+            symbol: 'BTCUSDT',
+            side: 'BUY',
+            positionSide: 'LONG',
+            action: 'OPEN',
+            price: 95000,
+            quantity: 0.1,
+            notional: 9500,
+            fee: 0,
+            feeRole: 'TAKER',
+            realizedPnl: 0,
+          },
+        });
+        await prisma.trade.create({
+          data: {
+            userId,
+            symbol: 'BTCUSDT',
+            side: 'SELL',
+            positionSide: 'LONG',
+            action: 'CLOSE',
+            price: 95000 + pnlPerClose * 10,
+            quantity: 0.1,
+            notional: (95000 + pnlPerClose * 10) * 0.1,
+            fee: 0,
+            feeRole: 'TAKER',
+            realizedPnl: pnlPerClose,
+          },
+        });
+      }
+    };
+
+    // winRate=100 group:
+    // z_more: totalTrades=4, roi=1%
+    // z_high: totalTrades=2, roi=2%
+    // alpha_win: totalTrades=2, roi=1%
+    // beta_win: totalTrades=2, roi=1%
+    await seedWinTrades(moreTrades.body.user.id, 2, 50, 10_100);
+    await seedWinTrades(higherRoi.body.user.id, 1, 200, 10_200);
+    await seedWinTrades(alphaWin.body.user.id, 1, 100, 10_100);
+    await seedWinTrades(betaWin.body.user.id, 1, 100, 10_100);
+
+    // roi=0 group (no trades, tie-broken by totalEquity desc then nickname asc):
+    await prisma.user.update({
+      where: { id: eqHigh.body.user.id },
+      data: { walletBalance: 20_000, initialBalance: 20_000 },
+    });
+
+    const winRateRes = await app.inject({
+      method: 'GET',
+      url: '/api/leaderboard?sortBy=winRate&limit=20',
+    });
+    expect(winRateRes.statusCode).toBe(200);
+    const winRateNicks = winRateRes
+      .json<LeaderboardResponse>()
+      .entries.map((e) => e.nickname);
+    expect(winRateNicks).toEqual([
+      'z_more',
+      'z_high',
+      'alpha_win',
+      'beta_win',
+      'alpha_eq',
+      'beta_eq',
+      'z_eq20k',
+    ]);
+
+    const roiRes = await app.inject({
+      method: 'GET',
+      url: '/api/leaderboard?sortBy=roi&limit=20',
+    });
+    expect(roiRes.statusCode).toBe(200);
+    const roiEntries = roiRes.json<LeaderboardResponse>().entries;
+    expect(roiEntries.map((e) => e.nickname)).toEqual([
+      'z_high',
+      'alpha_win',
+      'beta_win',
+      'z_more',
+      'z_eq20k',
+      'alpha_eq',
+      'beta_eq',
+    ]);
   });
 });

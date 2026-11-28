@@ -568,6 +568,21 @@ export function validateOrderSubmission(
     }
   }
 
+  if (
+    !reduceOnly &&
+    currentPosition &&
+    currentPosition.quantity > 0 &&
+    currentPosition.side !== intendedSide &&
+    quantity <= currentPosition.quantity + 1e-9 &&
+    (takeProfitPrice !== null || stopLossPrice !== null)
+  ) {
+    return {
+      valid: false,
+      reason:
+        '기존 포지션을 축소/청산하는 주문에는 TP/SL을 설정할 수 없습니다 (Cannot set TP/SL on reducing/closing order).',
+    };
+  }
+
   const hasValidRef = Number.isFinite(referencePrice) && referencePrice > 0;
   const isMarketable =
     type === 'MARKET' ||
@@ -594,7 +609,7 @@ export function validateOrderSubmission(
         reason: `TP/SL 가격은 호가 단위(${spec.tickSize})에 맞아야 합니다.`,
       };
     }
-    const tpslRef = isMarketable && hasValidRef ? referencePrice : effectivePrice;
+    const tpslRef = isMarketable && hasValidRef ? roundPrice(symbol, referencePrice) : effectivePrice;
     const tpSlResult = validateOrderTpSl(
       side,
       tpslRef,

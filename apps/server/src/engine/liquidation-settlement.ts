@@ -34,6 +34,10 @@ export async function settleUserLiquidations(
   userId: string,
   triggerSymbol?: SymbolCode,
 ): Promise<LiquidationSettlementResult> {
+  if (!marketHub.isLiquidationMonitoringActive()) {
+    return { mutated: false, events: [], snapshot: null };
+  }
+
   const markPrices = marketHub.getMarkPrices();
 
   // Fast pre-check outside a write transaction
@@ -78,6 +82,10 @@ export async function settleUserLiquidations(
   }
 
   return prisma.$transaction(async (tx) => {
+    if (!marketHub.isLiquidationMonitoringActive()) {
+      return { mutated: false, events: [], snapshot: null };
+    }
+
     const freshUser = await tx.user.findUnique({ where: { id: userId } });
     if (!freshUser) {
       return { mutated: false, events: [], snapshot: null };
@@ -130,6 +138,7 @@ export async function settleUserLiquidations(
         ? roundUsdt(currentBalance - loss)
         : roundUsdt(Math.max(otherIsolatedUsed, currentBalance - loss));
       const ledgerDelta = roundUsdt(newBalance - currentBalance);
+      const realizedPnl = ledgerDelta;
       currentBalance = newBalance;
 
       const roundedMark = roundPrice(sym, symMark);
@@ -167,7 +176,7 @@ export async function settleUserLiquidations(
           notional: roundUsdt(roundedMark * isoPos.quantity),
           fee: 0,
           feeRole: 'LIQUIDATION',
-          realizedPnl: -loss,
+          realizedPnl,
           createdAt: txDate,
         },
       });
@@ -189,7 +198,7 @@ export async function settleUserLiquidations(
         title: '격리 포지션 강제청산',
         message: `${sym} ${isoPos.side} 포지션이 강제청산되었습니다.`,
         symbol: sym,
-        pnl: -loss,
+        pnl: realizedPnl,
       });
     }
 
@@ -230,8 +239,7 @@ export async function settleUserLiquidations(
           data: { status: 'CANCELED', lockedMargin: 0 },
         });
 
-        let totalCrossPnl = 0;
-        for (const cp of crossPositions) {
+        const crossItems = crossPositions.map((cp) => {
           const cpSym = cp.symbol as SymbolCode;
           const cpMark = roundPrice(cpSym, markPrices[cpSym]);
           const cpPnl = calculateUnrealizedPnl(
@@ -240,7 +248,60 @@ export async function settleUserLiquidations(
             cpMark,
             cp.quantity,
           );
-          totalCrossPnl += cpPnl;
+          return { cp, cpSym, cpMark, cpPnl };
+        });
+
+        const totalCrossPnl = roundUsdt(
+          crossItems.reduce((acc, item) => acc + item.cpPnl, 0),
+        );
+        const isolatedUsed = roundUsdt(
+          allPositionsAfterIso
+            .filter((p) => p.marginMode === 'ISOLATED')
+            .reduce((acc, p) => acc + p.isolatedMargin, 0),
+        );
+        const rawBalance = roundUsdt(currentBalance + totalCrossPnl);
+        const clampedBalance = roundUsdt(Math.max(isolatedUsed, rawBalance));
+        const ledgerDelta = roundUsdt(clampedBalance - currentBalance);
+
+        const adjustedPnls = crossItems.map((item) => item.cpPnl);
+        if (ledgerDelta !== totalCrossPnl && crossItems.length > 0) {
+          const clampOffset = roundUsdt(ledgerDelta - totalCrossPnl);
+          const losingIndices = crossItems
+            .map((item, idx) => (item.cpPnl < 0 ? idx : -1))
+            .filter((idx) => idx >= 0);
+          const totalLoss = losingIndices.reduce(
+            (acc, idx) => acc + Math.abs(crossItems[idx]!.cpPnl),
+            0,
+          );
+
+          if (losingIndices.length > 0 && totalLoss > 0) {
+            for (let i = 0; i < losingIndices.length - 1; i++) {
+              const idx = losingIndices[i]!;
+              const item = crossItems[idx]!;
+              adjustedPnls[idx] = roundUsdt(
+                item.cpPnl +
+                  roundUsdt(clampOffset * (Math.abs(item.cpPnl) / totalLoss)),
+              );
+            }
+            const lastIdx = losingIndices.at(-1)!;
+            const sumOtherAdjusted = adjustedPnls.reduce(
+              (acc, val, idx) => (idx === lastIdx ? acc : acc + val),
+              0,
+            );
+            adjustedPnls[lastIdx] = roundUsdt(ledgerDelta - sumOtherAdjusted);
+          } else {
+            const lastIdx = crossItems.length - 1;
+            const sumOtherAdjusted = adjustedPnls.reduce(
+              (acc, val, idx) => (idx === lastIdx ? acc : acc + val),
+              0,
+            );
+            adjustedPnls[lastIdx] = roundUsdt(ledgerDelta - sumOtherAdjusted);
+          }
+        }
+
+        for (let i = 0; i < crossItems.length; i++) {
+          const { cp, cpSym, cpMark } = crossItems[i]!;
+          const realizedPnl = adjustedPnls[i]!;
           const closeSide: OrderSide = cp.side === 'LONG' ? 'SELL' : 'BUY';
 
           await tx.position.delete({ where: { id: cp.id } });
@@ -257,7 +318,7 @@ export async function settleUserLiquidations(
               notional: roundUsdt(cpMark * cp.quantity),
               fee: 0,
               feeRole: 'LIQUIDATION',
-              realizedPnl: cpPnl,
+              realizedPnl,
               createdAt: new Date(nextTsMs++),
             },
           });
@@ -267,18 +328,10 @@ export async function settleUserLiquidations(
             title: '교차 포지션 강제청산',
             message: `${cpSym} ${cp.side} 교차 포지션이 강제청산되었습니다.`,
             symbol: cpSym,
-            pnl: cpPnl,
+            pnl: realizedPnl,
           });
         }
 
-        const isolatedUsed = roundUsdt(
-          allPositionsAfterIso
-            .filter((p) => p.marginMode === 'ISOLATED')
-            .reduce((acc, p) => acc + p.isolatedMargin, 0),
-        );
-        const rawBalance = roundUsdt(currentBalance + totalCrossPnl);
-        const clampedBalance = roundUsdt(Math.max(isolatedUsed, rawBalance));
-        const ledgerDelta = roundUsdt(clampedBalance - currentBalance);
         const ledgerSym = (
           triggerSymbol && crossSymbols.includes(triggerSymbol)
             ? triggerSymbol

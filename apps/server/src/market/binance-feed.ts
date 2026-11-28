@@ -155,6 +155,9 @@ export class BinanceFeed
   private connected = false;
   private stopped = false;
   private bootstrapped = false;
+  private runEpoch = 0;
+  private bootstrapAbortController: AbortController | null = null;
+  private abortPendingConnect: ((reason: string) => void) | null = null;
   private cache: MarketStateCache;
 
   constructor(options: BinanceFeedOptions = {}) {
@@ -225,9 +228,20 @@ export class BinanceFeed
     return `${this.publicWsBaseUrl}${streams.join('/')}`;
   }
 
-  private async fetchJson(path: string): Promise<unknown> {
+  private abortActiveBootstrap(): void {
+    if (this.bootstrapAbortController) {
+      this.bootstrapAbortController.abort();
+      this.bootstrapAbortController = null;
+    }
+  }
+
+  private async fetchJson(path: string, signal?: AbortSignal): Promise<unknown> {
+    const timeoutSignal = AbortSignal.timeout(this.restTimeoutMs);
+    const requestSignal = signal
+      ? AbortSignal.any([timeoutSignal, signal])
+      : timeoutSignal;
     const res = await fetch(`${this.restBaseUrl}${path}`, {
-      signal: AbortSignal.timeout(this.restTimeoutMs),
+      signal: requestSignal,
     });
     if (!res.ok) {
       throw new Error(`Binance REST ${path} failed with status ${res.status}`);
@@ -235,124 +249,145 @@ export class BinanceFeed
     return res.json();
   }
 
-  private async bootstrapRest(): Promise<void> {
-    const [tickers24hRaw, premiumRaw] = await Promise.all([
-      this.fetchJson('/fapi/v1/ticker/24hr'),
-      this.fetchJson('/fapi/v1/premiumIndex'),
-    ]);
+  private async bootstrapRest(epoch = this.runEpoch): Promise<void> {
+    if (this.stopped || this.runEpoch !== epoch) return;
+    this.abortActiveBootstrap();
+    const abortController = new AbortController();
+    this.bootstrapAbortController = abortController;
+    const { signal } = abortController;
 
-    if (Array.isArray(tickers24hRaw)) {
-      for (const item of tickers24hRaw) {
-        if (!isRecord(item)) continue;
-        const sym = typeof item.symbol === 'string' ? item.symbol : '';
-        if (!isSymbolCode(sym)) continue;
-        const t = this.cache.tickers[sym];
-        t.lastPrice = toPositiveNumber(item.lastPrice, t.lastPrice);
-        t.priceChange24h = toFiniteNumber(item.priceChange, t.priceChange24h);
-        t.priceChangePercent24h = toFiniteNumber(
-          item.priceChangePercent,
-          t.priceChangePercent24h,
-        );
-        t.high24h = toPositiveNumber(item.highPrice, t.high24h);
-        t.low24h = toPositiveNumber(item.lowPrice, t.low24h);
-        t.volume24h = toNonNegativeNumber(item.volume, t.volume24h);
-        t.quoteVolume24h = toNonNegativeNumber(item.quoteVolume, t.quoteVolume24h);
-        t.ts = toPositiveNumber(item.closeTime, Date.now());
-      }
-    }
+    try {
+      const [tickers24hRaw, premiumRaw] = await Promise.all([
+        this.fetchJson('/fapi/v1/ticker/24hr', signal),
+        this.fetchJson('/fapi/v1/premiumIndex', signal),
+      ]);
+      if (this.stopped || this.runEpoch !== epoch) return;
 
-    if (Array.isArray(premiumRaw)) {
-      for (const item of premiumRaw) {
-        if (!isRecord(item)) continue;
-        const sym = typeof item.symbol === 'string' ? item.symbol : '';
-        if (!isSymbolCode(sym)) continue;
-        const t = this.cache.tickers[sym];
-        t.markPrice = toPositiveNumber(item.markPrice, t.markPrice);
-        t.indexPrice = toPositiveNumber(item.indexPrice, t.indexPrice);
-        t.fundingRate = toFiniteNumber(item.lastFundingRate, t.fundingRate);
-        t.nextFundingTime = toPositiveNumber(
-          item.nextFundingTime,
-          t.nextFundingTime,
-        );
-        t.ts = toPositiveNumber(item.time, Date.now());
-      }
-    }
-
-    await Promise.all(
-      SYMBOLS.map(async (symbol) => {
-        const [depthRaw, tradesRaw] = await Promise.all([
-          this.fetchJson(`/fapi/v1/depth?symbol=${symbol}&limit=20`),
-          this.fetchJson(`/fapi/v1/trades?symbol=${symbol}&limit=50`),
-        ]);
-
-        if (
-          isRecord(depthRaw) &&
-          (Array.isArray(depthRaw.bids) || Array.isArray(depthRaw.asks))
-        ) {
-          const bids = parseOrderBookLevels(depthRaw.bids, 20);
-          const asks = parseOrderBookLevels(depthRaw.asks, 20);
-          if (bids.length > 0 || asks.length > 0) {
-            this.cache.orderbooks[symbol] = {
-              symbol,
-              bids,
-              asks,
-              ts: pickPositiveNumber(depthRaw.E, depthRaw.T, Date.now()),
-            };
-          }
+      if (Array.isArray(tickers24hRaw)) {
+        for (const item of tickers24hRaw) {
+          if (!isRecord(item)) continue;
+          const sym = typeof item.symbol === 'string' ? item.symbol : '';
+          if (!isSymbolCode(sym)) continue;
+          const t = this.cache.tickers[sym];
+          t.lastPrice = toPositiveNumber(item.lastPrice, t.lastPrice);
+          t.priceChange24h = toFiniteNumber(item.priceChange, t.priceChange24h);
+          t.priceChangePercent24h = toFiniteNumber(
+            item.priceChangePercent,
+            t.priceChangePercent24h,
+          );
+          t.high24h = toPositiveNumber(item.highPrice, t.high24h);
+          t.low24h = toPositiveNumber(item.lowPrice, t.low24h);
+          t.volume24h = toNonNegativeNumber(item.volume, t.volume24h);
+          t.quoteVolume24h = toNonNegativeNumber(item.quoteVolume, t.quoteVolume24h);
+          t.ts = toPositiveNumber(item.closeTime, Date.now());
         }
+      }
 
-        if (Array.isArray(tradesRaw)) {
-          const parsed: MarketTradeDto[] = [];
-          for (const item of tradesRaw) {
-            if (!isRecord(item)) continue;
-            const price = parsePositiveNumber(item.price);
-            const quantity = parsePositiveNumber(item.qty);
-            const time = parsePositiveNumber(item.time);
-            if (price === null || quantity === null || time === null) {
-              continue;
+      if (Array.isArray(premiumRaw)) {
+        for (const item of premiumRaw) {
+          if (!isRecord(item)) continue;
+          const sym = typeof item.symbol === 'string' ? item.symbol : '';
+          if (!isSymbolCode(sym)) continue;
+          const t = this.cache.tickers[sym];
+          t.markPrice = toPositiveNumber(item.markPrice, t.markPrice);
+          t.indexPrice = toPositiveNumber(item.indexPrice, t.indexPrice);
+          t.fundingRate = toFiniteNumber(item.lastFundingRate, t.fundingRate);
+          t.nextFundingTime = toPositiveNumber(
+            item.nextFundingTime,
+            t.nextFundingTime,
+          );
+          t.ts = toPositiveNumber(item.time, Date.now());
+        }
+      }
+
+      await Promise.all(
+        SYMBOLS.map(async (symbol) => {
+          const [depthRaw, tradesRaw] = await Promise.all([
+            this.fetchJson(`/fapi/v1/depth?symbol=${symbol}&limit=20`, signal),
+            this.fetchJson(`/fapi/v1/trades?symbol=${symbol}&limit=50`, signal),
+          ]);
+          if (this.stopped || this.runEpoch !== epoch) return;
+
+          if (
+            isRecord(depthRaw) &&
+            (Array.isArray(depthRaw.bids) || Array.isArray(depthRaw.asks))
+          ) {
+            const bids = parseOrderBookLevels(depthRaw.bids, 20);
+            const asks = parseOrderBookLevels(depthRaw.asks, 20);
+            if (bids.length > 0 || asks.length > 0) {
+              this.cache.orderbooks[symbol] = {
+                symbol,
+                bids,
+                asks,
+                ts: pickPositiveNumber(depthRaw.E, depthRaw.T, Date.now()),
+              };
             }
-            const idStr =
-              item.id !== undefined &&
-              item.id !== null &&
-              String(item.id).trim() !== ''
-                ? String(item.id)
-                : `${symbol}-${time}`;
-            parsed.push({
-              id: idStr,
-              symbol,
-              price,
-              quantity,
-              isBuyerMaker: Boolean(item.isBuyerMaker),
-              time,
-            });
           }
-          parsed.sort((a, b) => b.time - a.time);
-          this.cache.recentTrades[symbol] = parsed.slice(0, MAX_RECENT_TRADES);
-        }
-      }),
-    );
 
-    const klineTasks: Array<Promise<void>> = [];
-    for (const symbol of SYMBOLS) {
-      for (const interval of KLINE_INTERVALS) {
-        klineTasks.push(
-          this.fetchJson(
-            `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=300`,
-          )
-            .then((raw) => {
-              const candles = parseRestKlines(raw);
-              if (candles.length > 0) {
-                this.cache.klines[symbol][interval] = candles.slice(-MAX_KLINES_CACHE);
+          if (Array.isArray(tradesRaw)) {
+            const parsed: MarketTradeDto[] = [];
+            for (const item of tradesRaw) {
+              if (!isRecord(item)) continue;
+              const price = parsePositiveNumber(item.price);
+              const quantity = parsePositiveNumber(item.qty);
+              const time = parsePositiveNumber(item.time);
+              if (price === null || quantity === null || time === null) {
+                continue;
               }
-            })
-            .catch(() => {
-              // Individual interval failure can be fetched on demand later
-            }),
-        );
+              const idStr =
+                item.id !== undefined &&
+                item.id !== null &&
+                String(item.id).trim() !== ''
+                  ? String(item.id)
+                  : `${symbol}-${time}`;
+              parsed.push({
+                id: idStr,
+                symbol,
+                price,
+                quantity,
+                isBuyerMaker: Boolean(item.isBuyerMaker),
+                time,
+              });
+            }
+            parsed.sort((a, b) => b.time - a.time);
+            this.cache.recentTrades[symbol] = parsed.slice(0, MAX_RECENT_TRADES);
+          }
+        }),
+      );
+      if (this.stopped || this.runEpoch !== epoch) return;
+
+      const klineTasks: Array<Promise<void>> = [];
+      for (const symbol of SYMBOLS) {
+        for (const interval of KLINE_INTERVALS) {
+          klineTasks.push(
+            this.fetchJson(
+              `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=300`,
+              signal,
+            )
+              .then((raw) => {
+                if (this.stopped || this.runEpoch !== epoch) return;
+                const candles = parseRestKlines(raw);
+                if (candles.length > 0) {
+                  this.cache.klines[symbol][interval] = candles.slice(-MAX_KLINES_CACHE);
+                }
+              })
+              .catch(() => {
+                // Individual interval failure can be fetched on demand later
+              }),
+          );
+        }
+      }
+      await Promise.all(klineTasks);
+      if (this.stopped || this.runEpoch !== epoch) return;
+      this.bootstrapped = true;
+      if (this.connected) {
+        this.emit('statusChange', { connected: true });
+      }
+    } finally {
+      if (this.bootstrapAbortController === abortController) {
+        this.bootstrapAbortController = null;
       }
     }
-    await Promise.all(klineTasks);
-    this.bootstrapped = true;
   }
 
   async fetchKlines(
@@ -376,51 +411,124 @@ export class BinanceFeed
     }
   }
 
+  private safeTerminateSocket(socket: WebSocket | null): void {
+    if (!socket) return;
+    socket.removeAllListeners();
+    socket.on('error', () => {
+      // Absorb deferred abortHandshake / socket-destroy errors
+    });
+    if (socket.readyState !== WebSocket.CLOSED) {
+      socket.terminate();
+    }
+  }
+
   async start(): Promise<void> {
+    this.runEpoch += 1;
+    const epoch = this.runEpoch;
+    this.abortActiveBootstrap();
     this.stopped = false;
+    this.connected = false;
+    this.bootstrapped = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.depthReconnectTimer) {
+      clearTimeout(this.depthReconnectTimer);
+      this.depthReconnectTimer = null;
+    }
+    if (this.abortPendingConnect) {
+      this.abortPendingConnect('BinanceFeed restarted');
+    }
+    if (this.ws) {
+      this.safeTerminateSocket(this.ws);
+      this.ws = null;
+    }
+    if (this.depthWs) {
+      this.safeTerminateSocket(this.depthWs);
+      this.depthWs = null;
+    }
     try {
-      await this.bootstrapRest();
-      await this.connectWebSocket();
+      await this.bootstrapRest(epoch);
+      if (this.stopped || this.runEpoch !== epoch) {
+        throw new Error('BinanceFeed stopped');
+      }
+      await this.connectWebSocket(epoch);
     } catch (err) {
+      if (this.runEpoch !== epoch) {
+        throw err;
+      }
       const reason = err instanceof Error ? err.message : 'Binance bootstrap failed';
       this.connected = false;
-      this.emit('statusChange', { connected: false, reason });
-      this.scheduleReconnect();
+      if (!this.stopped) {
+        this.emit('statusChange', { connected: false, reason });
+        this.scheduleReconnect(epoch);
+      }
       throw err;
     }
   }
 
-  private connectWebSocket(): Promise<void> {
+  private connectWebSocket(epoch = this.runEpoch): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (this.stopped) {
+      if (this.stopped || this.runEpoch !== epoch) {
         reject(new Error('BinanceFeed stopped'));
         return;
+      }
+
+      if (this.ws) {
+        this.safeTerminateSocket(this.ws);
+        this.ws = null;
       }
 
       const ws = new WebSocket(this.buildMarketStreamUrl());
       this.ws = ws;
       let settled = false;
 
-      const connectTimeout = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          ws.removeAllListeners();
-          ws.terminate();
-          this.ws = null;
-          reject(new Error('Binance WebSocket connection timeout'));
+      const cleanupPending = (): void => {
+        clearTimeout(connectTimeout);
+        if (this.abortPendingConnect === abortConnect) {
+          this.abortPendingConnect = null;
         }
+      };
+
+      const abortConnect = (reason: string): void => {
+        if (settled) return;
+        settled = true;
+        cleanupPending();
+        this.safeTerminateSocket(ws);
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        reject(new Error(reason));
+      };
+
+      this.abortPendingConnect = abortConnect;
+
+      const connectTimeout = setTimeout(() => {
+        abortConnect('Binance WebSocket connection timeout');
       }, this.wsConnectTimeoutMs);
       connectTimeout.unref?.();
 
       ws.on('open', () => {
-        clearTimeout(connectTimeout);
+        cleanupPending();
+        if (this.stopped || this.runEpoch !== epoch || this.ws !== ws) {
+          this.safeTerminateSocket(ws);
+          if (this.ws === ws) {
+            this.ws = null;
+          }
+          if (!settled) {
+            settled = true;
+            reject(new Error('BinanceFeed stopped'));
+          }
+          return;
+        }
         this.reconnectAttempt = 0;
         const wasConnected = this.connected;
         this.connected = true;
         if (!wasConnected) {
           this.emit('statusChange', { connected: true });
         }
-        this.connectDepthWebSocket();
+        this.connectDepthWebSocket(epoch);
         if (!settled) {
           settled = true;
           resolve();
@@ -428,29 +536,41 @@ export class BinanceFeed
       });
 
       ws.on('message', (raw: WebSocket.RawData) => {
+        if (this.stopped || this.runEpoch !== epoch || this.ws !== ws) return;
         this.handleWsMessage(raw);
       });
 
       ws.on('error', (err: Error) => {
-        clearTimeout(connectTimeout);
+        cleanupPending();
         if (!settled) {
           settled = true;
-          ws.removeAllListeners();
-          ws.terminate();
-          this.ws = null;
+          this.safeTerminateSocket(ws);
+          if (this.ws === ws) {
+            this.ws = null;
+          }
           reject(err);
+          return;
+        }
+        if (this.ws !== ws || this.stopped || this.runEpoch !== epoch) {
+          this.safeTerminateSocket(ws);
           return;
         }
         this.handleDisconnect(err.message);
       });
 
       ws.on('close', () => {
-        clearTimeout(connectTimeout);
+        cleanupPending();
         if (!settled) {
           settled = true;
-          ws.removeAllListeners();
-          this.ws = null;
+          this.safeTerminateSocket(ws);
+          if (this.ws === ws) {
+            this.ws = null;
+          }
           reject(new Error('Binance WebSocket closed during handshake'));
+          return;
+        }
+        if (this.ws !== ws || this.stopped || this.runEpoch !== epoch) {
+          this.safeTerminateSocket(ws);
           return;
         }
         this.handleDisconnect('WebSocket closed');
@@ -458,8 +578,8 @@ export class BinanceFeed
     });
   }
 
-  private connectDepthWebSocket(): void {
-    if (this.stopped) return;
+  private connectDepthWebSocket(epoch = this.runEpoch): void {
+    if (this.stopped || this.runEpoch !== epoch) return;
     if (
       this.depthWs &&
       (this.depthWs.readyState === WebSocket.OPEN ||
@@ -472,21 +592,27 @@ export class BinanceFeed
     this.depthWs = depthWs;
 
     depthWs.on('open', () => {
-      if (this.depthWs !== depthWs) return;
+      if (this.stopped || this.runEpoch !== epoch || this.depthWs !== depthWs) {
+        this.safeTerminateSocket(depthWs);
+        return;
+      }
       this.depthReconnectAttempt = 0;
     });
 
     depthWs.on('message', (raw: WebSocket.RawData) => {
+      if (this.stopped || this.runEpoch !== epoch || this.depthWs !== depthWs) return;
       this.handleWsMessage(raw);
     });
 
     const handleDepthClose = (): void => {
-      if (this.depthWs === depthWs) {
-        depthWs.removeAllListeners();
-        this.depthWs = null;
+      if (this.depthWs !== depthWs) {
+        this.safeTerminateSocket(depthWs);
+        return;
       }
-      if (!this.stopped && this.connected) {
-        this.scheduleDepthReconnect();
+      this.safeTerminateSocket(depthWs);
+      this.depthWs = null;
+      if (!this.stopped && this.runEpoch === epoch && this.connected) {
+        this.scheduleDepthReconnect(epoch);
       }
     };
 
@@ -494,14 +620,14 @@ export class BinanceFeed
     depthWs.on('close', handleDepthClose);
   }
 
-  private scheduleDepthReconnect(): void {
-    if (this.stopped || this.depthReconnectTimer) return;
+  private scheduleDepthReconnect(epoch = this.runEpoch): void {
+    if (this.stopped || this.runEpoch !== epoch || this.depthReconnectTimer) return;
     const delayMs = Math.min(30_000, 1000 * 2 ** this.depthReconnectAttempt);
     this.depthReconnectAttempt += 1;
     this.depthReconnectTimer = setTimeout(() => {
       this.depthReconnectTimer = null;
-      if (!this.stopped && this.connected) {
-        this.connectDepthWebSocket();
+      if (!this.stopped && this.runEpoch === epoch && this.connected) {
+        this.connectDepthWebSocket(epoch);
       }
     }, delayMs);
     this.depthReconnectTimer.unref?.();
@@ -509,7 +635,7 @@ export class BinanceFeed
 
   private handleDisconnect(reason: string): void {
     if (this.ws) {
-      this.ws.removeAllListeners();
+      this.safeTerminateSocket(this.ws);
       this.ws = null;
     }
     if (this.depthReconnectTimer) {
@@ -517,13 +643,7 @@ export class BinanceFeed
       this.depthReconnectTimer = null;
     }
     if (this.depthWs) {
-      this.depthWs.removeAllListeners();
-      if (
-        this.depthWs.readyState === WebSocket.OPEN ||
-        this.depthWs.readyState === WebSocket.CONNECTING
-      ) {
-        this.depthWs.terminate();
-      }
+      this.safeTerminateSocket(this.depthWs);
       this.depthWs = null;
     }
     const wasConnected = this.connected;
@@ -532,27 +652,28 @@ export class BinanceFeed
       this.emit('statusChange', { connected: false, reason });
     }
     if (!this.stopped) {
-      this.scheduleReconnect();
+      this.scheduleReconnect(this.runEpoch);
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) return;
+  private scheduleReconnect(epoch = this.runEpoch): void {
+    if (this.stopped || this.runEpoch !== epoch || this.reconnectTimer) return;
     const delayMs = Math.min(30_000, 1000 * 2 ** this.reconnectAttempt);
     this.reconnectAttempt += 1;
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.stopped) return;
+      if (this.stopped || this.runEpoch !== epoch) return;
       void (async () => {
         try {
           if (!this.bootstrapped) {
-            await this.bootstrapRest();
+            await this.bootstrapRest(epoch);
           }
-          await this.connectWebSocket();
+          if (this.stopped || this.runEpoch !== epoch) return;
+          await this.connectWebSocket(epoch);
         } catch {
-          if (!this.stopped) {
-            this.scheduleReconnect();
+          if (!this.stopped && this.runEpoch === epoch) {
+            this.scheduleReconnect(epoch);
           }
         }
       })();
@@ -744,8 +865,11 @@ export class BinanceFeed
   }
 
   async stop(): Promise<void> {
+    this.runEpoch += 1;
     this.stopped = true;
     this.connected = false;
+    this.bootstrapped = false;
+    this.abortActiveBootstrap();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -754,30 +878,25 @@ export class BinanceFeed
       clearTimeout(this.depthReconnectTimer);
       this.depthReconnectTimer = null;
     }
+    if (this.abortPendingConnect) {
+      this.abortPendingConnect('BinanceFeed stopped');
+    }
     if (this.ws) {
-      this.ws.removeAllListeners();
-      if (
-        this.ws.readyState === WebSocket.OPEN ||
-        this.ws.readyState === WebSocket.CONNECTING
-      ) {
-        this.ws.terminate();
-      }
+      this.safeTerminateSocket(this.ws);
       this.ws = null;
     }
     if (this.depthWs) {
-      this.depthWs.removeAllListeners();
-      if (
-        this.depthWs.readyState === WebSocket.OPEN ||
-        this.depthWs.readyState === WebSocket.CONNECTING
-      ) {
-        this.depthWs.terminate();
-      }
+      this.safeTerminateSocket(this.depthWs);
       this.depthWs = null;
     }
   }
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  isBootstrapped(): boolean {
+    return this.bootstrapped;
   }
 
   getState(): MarketStateCache {

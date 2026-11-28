@@ -69,8 +69,9 @@ crypto-futures-sim/
 ```bash
 npm install
 ```
+> `npm install` 실행 시 `postinstall` 스크립트가 공유 패키지(`@crypto-futures-sim/shared`)를 자동으로 빌드하고, `prepare` 스크립트가 Git 훅을 등록합니다. 이후 `npm run dev`, `npm run typecheck`, `npm test`, `npm run test:regression`을 별도 수동 빌드 없이 바로 실행할 수 있습니다.
 
-루트 디렉터리의 `.env.example`을 복사해 `.env` 파일을 생성합니다.
+루트 디렉터리의 `.env.example`을 복사해 `.env` 파일을 생성합니다. 루트 `.env`는 `npm run db:push`와 서버 실행(`npm run dev`) 모두에서 자동으로 로드됩니다. (`apps/server/.env`가 별도로 존재하면 `apps/server/.env`가 루트 `.env`보다 우선 적용됩니다.)
 
 ```bash
 # macOS / Linux
@@ -80,11 +81,22 @@ cp .env.example .env
 Copy-Item .env.example .env
 ```
 
+`.env`의 `JWT_SECRET`은 **반드시 안전한 랜덤 시크릿으로 교체**해야 합니다. `JWT_SECRET`이 비어 있거나 `.env.example`의 예시 플레이스홀더 그대로이면 개발/테스트/프로덕션 모든 환경에서 서버 시작이 실패합니다.
+
+```bash
+# macOS / Linux / Git Bash
+openssl rand -hex 32
+
+# Node.js (Windows PowerShell 포함 모든 OS)
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
 ### 3. 데이터베이스 초기화 (SQLite + Prisma)
 ```bash
 npm run db:generate
 npm run db:push
 ```
+> `npm run db:push`는 실행 환경 변수 > `apps/server/.env` > 루트 `.env` 순으로 `DATABASE_URL`을 해석합니다. `DATABASE_URL="file:./dev.db"`는 `apps/server/prisma/schema.prisma` 위치(`apps/server/prisma/dev.db`) 기준으로 생성됩니다.
 
 ### 4. 개발 서버 실행
 ```bash
@@ -102,8 +114,8 @@ npm run dev
 | 변수명 | 기본값 | 설명 |
 |---|---|---|
 | `PORT` | `4000` | 백엔드 Fastify 서버 포트 |
-| `DATABASE_URL` | `file:./dev.db` | Prisma SQLite DB 경로 (`apps/server/prisma/` 기준) |
-| `JWT_SECRET` | *(필수 변경 권장)* | JWT 서명 비밀키 (최소 16자 이상, 32자 이상 권장) |
+| `DATABASE_URL` | `file:./dev.db` | Prisma SQLite DB 경로 (`apps/server/prisma/schema.prisma` 기준, 루트 `.env` · `apps/server/.env` 지원) |
+| `JWT_SECRET` | *(필수 설정, 기본값 없음)* | JWT 서명 비밀키 (최소 16자 이상, 32자 이상 랜덤 권장; 미설정·플레이스홀더 시 모든 환경에서 시작 거부) |
 | `MARKET_MODE` | `auto` | 시세 모드: `auto`(실시간 우선 + 자동 폴백), `live`(Binance 강제), `mock`(시뮬레이션) |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin |
 
@@ -116,9 +128,9 @@ npm run audit:guardrails # 억제 주석·any·테스트 변조 감사
 npm run lint             # ESLint 전체 검사
 npm run typecheck        # shared 선행 빌드 + server / web / e2e TypeScript 타입 체크
 npm run build            # 전체 프로덕션 빌드 (shared / server / web)
-npm test                 # Vitest 단위·속성·컴포넌트·통합 회귀 테스트
-npm run test:coverage    # Vitest 전체 테스트 + V8 커버리지 임계치 검증
-npm run test:e2e         # Playwright Chromium E2E 테스트 (격리 포트 4001/5174, MARKET_MODE=mock)
+npm test                 # shared 선행 빌드 + Vitest 단위·속성·컴포넌트·통합 회귀 테스트
+npm run test:coverage    # shared 선행 빌드 + Vitest 전체 테스트 + V8 커버리지 임계치 검증
+npm run test:e2e         # shared 선행 빌드 + Playwright Chromium E2E 테스트 (격리 포트 4001/5174, MARKET_MODE=mock)
 npm run test:regression  # 가드레일 + db:generate + lint + typecheck + build + test:coverage + 프로덕션 빌드 E2E 일괄 실행
 ```
 

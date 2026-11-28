@@ -53,7 +53,8 @@ export class MockMarketFeed
   private connected = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private tradeSeq = 1;
-  private readonly open24h: Record<SymbolCode, number>;
+  private anchorPrices: Record<SymbolCode, number>;
+  private open24h: Record<SymbolCode, number>;
   private cache: MarketStateCache;
 
   constructor(options: MockMarketFeedOptions = {}) {
@@ -63,10 +64,20 @@ export class MockMarketFeed
     this.nextRandom =
       options.seed !== undefined ? createSeededRandom(options.seed) : Math.random;
     const initialPrices = this.resolveInitialPrices(options.initialPrices);
+    this.anchorPrices = { ...initialPrices };
     this.open24h = {
-      BTCUSDT: roundPrice('BTCUSDT', initialPrices.BTCUSDT * 0.992),
-      ETHUSDT: roundPrice('ETHUSDT', initialPrices.ETHUSDT * 0.992),
-      SOLUSDT: roundPrice('SOLUSDT', initialPrices.SOLUSDT * 0.992),
+      BTCUSDT: Math.max(
+        SYMBOL_SPECS.BTCUSDT.tickSize,
+        roundPrice('BTCUSDT', initialPrices.BTCUSDT * 0.992),
+      ),
+      ETHUSDT: Math.max(
+        SYMBOL_SPECS.ETHUSDT.tickSize,
+        roundPrice('ETHUSDT', initialPrices.ETHUSDT * 0.992),
+      ),
+      SOLUSDT: Math.max(
+        SYMBOL_SPECS.SOLUSDT.tickSize,
+        roundPrice('SOLUSDT', initialPrices.SOLUSDT * 0.992),
+      ),
     };
     this.cache = this.createInitialCache(initialPrices);
   }
@@ -89,6 +100,59 @@ export class MockMarketFeed
     };
   }
 
+  private initializeSymbolCache(
+    symbol: SymbolCode,
+    rawPrice: number,
+    nowMs: number,
+    nowSec: number,
+    nextFunding: number,
+  ): {
+    ticker: MarketTickerDto;
+    orderbook: OrderBookDto;
+    trades: MarketTradeDto[];
+    klines: Record<KlineInterval, CandleDto[]>;
+  } {
+    const spec = SYMBOL_SPECS[symbol];
+    const price = Math.max(spec.tickSize, roundPrice(symbol, rawPrice));
+    const open = Math.max(spec.tickSize, roundPrice(symbol, price * 0.992));
+    this.anchorPrices[symbol] = price;
+    this.open24h[symbol] = open;
+
+    const change = roundToDecimals(price - open, spec.priceDecimals);
+    const changePct = open > 0 ? roundToDecimals((change / open) * 100, 2) : 0;
+
+    const ticker: MarketTickerDto = {
+      symbol,
+      lastPrice: price,
+      markPrice: price,
+      indexPrice: price,
+      priceChange24h: change,
+      priceChangePercent24h: changePct,
+      high24h: roundPrice(symbol, Math.max(price * 1.015, open * 1.01)),
+      low24h: Math.max(
+        spec.tickSize,
+        roundPrice(symbol, Math.min(price * 0.985, open * 0.99)),
+      ),
+      volume24h: symbol === 'BTCUSDT' ? 24500 : symbol === 'ETHUSDT' ? 185000 : 1420000,
+      quoteVolume24h:
+        (symbol === 'BTCUSDT' ? 24500 : symbol === 'ETHUSDT' ? 185000 : 1420000) *
+        price,
+      fundingRate: 0.0001,
+      nextFundingTime: nextFunding,
+      ts: nowMs,
+    };
+
+    const orderbook = this.buildOrderBook(symbol, price, nowMs);
+    const trades = this.buildInitialTrades(symbol, price, nowMs);
+
+    const klines = {} as Record<KlineInterval, CandleDto[]>;
+    for (const interval of KLINE_INTERVALS) {
+      klines[interval] = this.buildInitialKlines(symbol, interval, price, nowSec);
+    }
+
+    return { ticker, orderbook, trades, klines };
+  }
+
   private createInitialCache(
     prices: Record<SymbolCode, number>,
   ): MarketStateCache {
@@ -102,40 +166,17 @@ export class MockMarketFeed
     const klines = {} as Record<SymbolCode, Record<KlineInterval, CandleDto[]>>;
 
     for (const symbol of SYMBOLS) {
-      const price = Math.max(
-        SYMBOL_SPECS[symbol].tickSize,
-        roundPrice(symbol, prices[symbol]),
-      );
-      const open = this.open24h[symbol];
-      const change = roundToDecimals(price - open, SYMBOL_SPECS[symbol].priceDecimals);
-      const changePct = open > 0 ? roundToDecimals((change / open) * 100, 2) : 0;
-
-      tickers[symbol] = {
+      const initialized = this.initializeSymbolCache(
         symbol,
-        lastPrice: price,
-        markPrice: price,
-        indexPrice: price,
-        priceChange24h: change,
-        priceChangePercent24h: changePct,
-        high24h: roundPrice(symbol, Math.max(price * 1.015, open * 1.01)),
-        low24h: roundPrice(symbol, Math.min(price * 0.985, open * 0.99)),
-        volume24h: symbol === 'BTCUSDT' ? 24500 : symbol === 'ETHUSDT' ? 185000 : 1420000,
-        quoteVolume24h:
-          (symbol === 'BTCUSDT' ? 24500 : symbol === 'ETHUSDT' ? 185000 : 1420000) *
-          price,
-        fundingRate: 0.0001,
-        nextFundingTime: nextFunding,
-        ts: nowMs,
-      };
-
-      orderbooks[symbol] = this.buildOrderBook(symbol, price, nowMs);
-      recentTrades[symbol] = this.buildInitialTrades(symbol, price, nowMs);
-
-      const symbolKlines = {} as Record<KlineInterval, CandleDto[]>;
-      for (const interval of KLINE_INTERVALS) {
-        symbolKlines[interval] = this.buildInitialKlines(symbol, interval, price, nowSec);
-      }
-      klines[symbol] = symbolKlines;
+        prices[symbol],
+        nowMs,
+        nowSec,
+        nextFunding,
+      );
+      tickers[symbol] = initialized.ticker;
+      orderbooks[symbol] = initialized.orderbook;
+      recentTrades[symbol] = initialized.trades;
+      klines[symbol] = initialized.klines;
     }
 
     return { tickers, orderbooks, recentTrades, klines };
@@ -263,10 +304,24 @@ export class MockMarketFeed
   }
 
   seedPrices(prices: Partial<Record<SymbolCode, number>>): void {
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    const nextFunding = getNextFundingTimeMs(nowMs);
+
     for (const symbol of SYMBOLS) {
       const next = prices[symbol];
       if (typeof next === 'number' && Number.isFinite(next) && next > 0) {
-        this.applyPriceUpdate(symbol, next, { emitTrade: false, emitEvents: false });
+        const initialized = this.initializeSymbolCache(
+          symbol,
+          next,
+          nowMs,
+          nowSec,
+          nextFunding,
+        );
+        this.cache.tickers[symbol] = initialized.ticker;
+        this.cache.orderbooks[symbol] = initialized.orderbook;
+        this.cache.recentTrades[symbol] = initialized.trades;
+        this.cache.klines[symbol] = initialized.klines;
       }
     }
   }
@@ -296,10 +351,11 @@ export class MockMarketFeed
   private stepSimulation(): void {
     for (const symbol of SYMBOLS) {
       const current = this.cache.tickers[symbol].markPrice;
-      const ref = SYMBOL_SPECS[symbol].defaultReferencePrice;
+      const ref = this.anchorPrices[symbol];
       const drift = (ref - current) / ref;
+      const boundedDrift = Math.max(-0.05, Math.min(0.05, drift * 0.03));
       const shock = (this.nextRandom() - 0.5) * 0.0014;
-      const nextRaw = current * (1 + shock + drift * 0.03);
+      const nextRaw = current * (1 + shock + boundedDrift);
       this.applyPriceUpdate(symbol, nextRaw, { emitTrade: true, emitEvents: true });
     }
   }

@@ -7,6 +7,8 @@
     "apps/*"
   ],
   "scripts": {
+    "postinstall": "npm run build -w @crypto-futures-sim/shared",
+    "predev": "npm run build -w @crypto-futures-sim/shared",
     "dev": "concurrently -n server,web -c cyan,green \"npm run dev -w @crypto-futures-sim/server\" \"npm run dev -w @crypto-futures-sim/web\"",
     "prepare": "node scripts/install-hooks.mjs",
     "audit:guardrails": "node scripts/audit-guardrails.mjs",
@@ -15,13 +17,14 @@
     "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
     "typecheck": "npm run build -w @crypto-futures-sim/shared && npm run typecheck -w @crypto-futures-sim/server && npm run typecheck -w @crypto-futures-sim/web && npm run typecheck:e2e",
     "build": "npm run build -w @crypto-futures-sim/shared && npm run build -w @crypto-futures-sim/server && npm run build -w @crypto-futures-sim/web",
-    "test": "npm run test -w @crypto-futures-sim/shared && npm run test -w @crypto-futures-sim/server && npm run test -w @crypto-futures-sim/web",
-    "test:coverage": "npm run test:coverage -w @crypto-futures-sim/shared && npm run test:coverage -w @crypto-futures-sim/server && npm run test:coverage -w @crypto-futures-sim/web",
+    "test": "npm run build -w @crypto-futures-sim/shared && npm run test -w @crypto-futures-sim/shared && npm run test -w @crypto-futures-sim/server && npm run test -w @crypto-futures-sim/web",
+    "test:coverage": "npm run build -w @crypto-futures-sim/shared && npm run test:coverage -w @crypto-futures-sim/shared && npm run test:coverage -w @crypto-futures-sim/server && npm run test:coverage -w @crypto-futures-sim/web",
+    "pretest:e2e": "npm run build -w @crypto-futures-sim/shared",
     "test:e2e": "playwright test",
     "test:regression": "node scripts/run-regression.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "db:generate": "npm run db:generate -w @crypto-futures-sim/server",
-    "db:push": "npm run db:push -w @crypto-futures-sim/server"
+    "db:push": "node scripts/prisma-db-push.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",

@@ -166,6 +166,16 @@ export async function buildApp(
     return reply.status(500).send(payload);
   });
 
+  app.setNotFoundHandler((_request, reply) => {
+    const payload: ApiErrorResponse = {
+      error: {
+        code: 'NOT_FOUND',
+        message: '요청한 경로를 찾을 수 없습니다.',
+      },
+    };
+    return reply.status(404).send(payload);
+  });
+
   const ownsPrisma = options.prisma === undefined;
   const prisma = options.prisma ?? getPrisma(config.DATABASE_URL);
 
@@ -207,8 +217,10 @@ export async function buildApp(
   });
 
   app.get('/api/health', async (): Promise<HealthResponse> => {
+    const ok =
+      marketHub.getMode() === 'live' ? marketHub.isReadyForTrading() : true;
     return {
-      ok: true,
+      ok,
       feedSource: marketHub.getFeedSource(),
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       symbols: [...SYMBOLS],

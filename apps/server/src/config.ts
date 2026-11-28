@@ -10,6 +10,14 @@ const repoRoot = path.resolve(serverRoot, '..', '..');
 dotenv.config({ path: path.join(serverRoot, '.env') });
 dotenv.config({ path: path.join(repoRoot, '.env') });
 
+const KNOWN_PLACEHOLDER_JWT_SECRETS = new Set([
+  'replace-with-secure-random-secret-at-least-32-chars',
+  'crypto-futures-sim-local-dev-jwt-secret-key-32bytes',
+  'your-secret-key',
+  'change-me-in-production',
+  'changeme-changeme-changeme',
+]);
+
 const booleanEnv = (defaultValue: boolean) =>
   z
     .enum(['true', 'false', '1', '0'])
@@ -24,9 +32,17 @@ const envSchema = z.object({
   HOST: z.string().default('0.0.0.0'),
   DATABASE_URL: z.string().min(1).default('file:./dev.db'),
   JWT_SECRET: z
-    .string()
+    .string({
+      required_error: 'JWT_SECRET 환경 변수가 필요합니다.',
+    })
+    .trim()
     .min(16, 'JWT_SECRET은 최소 16자 이상이어야 합니다.')
-    .default('crypto-futures-sim-local-dev-jwt-secret-key-32bytes'),
+    .refine(
+      (val) =>
+        !KNOWN_PLACEHOLDER_JWT_SECRETS.has(val.toLowerCase()) &&
+        !/^replace-with-/i.test(val),
+      'JWT_SECRET에 기본값이나 예시 플레이스홀더를 사용할 수 없습니다.',
+    ),
   MARKET_MODE: z.enum(['auto', 'live', 'mock']).default('auto'),
   MOCK_AUTO_TICK: booleanEnv(true),
   ENABLE_TEST_CONTROLS: booleanEnv(false),

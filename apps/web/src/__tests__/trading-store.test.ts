@@ -462,5 +462,123 @@ describe('trading-store (Node environment)', () => {
       expect(afterSwitch.activeSymbol).toBe('ETHUSDT');
       expect(afterSwitch.selectedOrderPrice).toBeNull();
     });
+
+    it('defaults activeInterval to 15m (initial and after resetStore) and updates candles on setInterval(1m/1h)', async () => {
+      expect(useMarketStore.getState().activeInterval).toBe('15m');
+
+      const candles1m = [
+        { time: 1_700_000_040, open: 95_000, high: 95_100, low: 94_950, close: 95_050, volume: 12 },
+        { time: 1_700_000_100, open: 95_050, high: 95_120, low: 95_010, close: 95_100, volume: 18 },
+      ];
+      const candles1h = [
+        { time: 1_700_000_400, open: 94_800, high: 95_300, low: 94_700, close: 95_100, volume: 240 },
+      ];
+
+      const getKlinesSpy = vi
+        .spyOn(apiClient, 'getKlines')
+        .mockImplementation(async ({ symbol, interval }) => ({
+          symbol,
+          interval: interval ?? '15m',
+          candles: interval === '1m' ? candles1m : candles1h,
+        }));
+
+      useMarketStore.getState().resetStore();
+      expect(useMarketStore.getState().activeSymbol).toBe('BTCUSDT');
+      expect(useMarketStore.getState().activeInterval).toBe('15m');
+
+      await useMarketStore.getState().setInterval('1m');
+      expect(getKlinesSpy).toHaveBeenCalledWith({
+        symbol: 'BTCUSDT',
+        interval: '1m',
+        limit: 300,
+      });
+      expect(useMarketStore.getState().activeInterval).toBe('1m');
+      expect(useMarketStore.getState().candles).toEqual(candles1m);
+      expect(useMarketStore.getState().isLoadingMarket).toBe(false);
+
+      await useMarketStore.getState().setInterval('1h');
+      expect(getKlinesSpy).toHaveBeenCalledWith({
+        symbol: 'BTCUSDT',
+        interval: '1h',
+        limit: 300,
+      });
+      expect(useMarketStore.getState().activeInterval).toBe('1h');
+      expect(useMarketStore.getState().candles).toEqual(candles1h);
+      expect(useMarketStore.getState().isLoadingMarket).toBe(false);
+
+      useMarketStore.getState().resetStore();
+      expect(useMarketStore.getState().activeInterval).toBe('15m');
+      expect(useMarketStore.getState().candles).toEqual([]);
+    });
+  });
+
+  describe('post-reset order and trade history synchronization (#11.5)', () => {
+    it('does not retain pre-reset orderHistory or trades after resetAccount and subsequent server refetches', async () => {
+      const preResetOrder = makeOrder({
+        id: 'ord-pre-reset',
+        status: 'FILLED',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      const preResetTrade = makeTrade({
+        id: 'trd-pre-reset',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      const postResetOrder = makeOrder({
+        id: 'ord-post-reset',
+        status: 'FILLED',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      });
+      const postResetTrade = makeTrade({
+        id: 'trd-post-reset',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      });
+
+      useTradingStore.setState({
+        account: makeAccount({ resetCount: 0 }),
+        orderHistory: [preResetOrder],
+        trades: [preResetTrade],
+      });
+
+      const resetAcc = makeAccount({ resetCount: 1 });
+      vi.spyOn(apiClient, 'resetAccount').mockResolvedValue({
+        account: resetAcc,
+        resetCount: 1,
+      });
+
+      await useTradingStore.getState().resetAccount();
+      expect(useTradingStore.getState().orderHistory).toEqual([]);
+      expect(useTradingStore.getState().trades).toEqual([]);
+
+      // Subsequent fetchTradingData with server-filtered empty lists stays empty
+      vi.spyOn(apiClient, 'getAccountSummary').mockResolvedValue({ account: resetAcc });
+      vi.spyOn(apiClient, 'getPreferences').mockResolvedValue({ preferences: [] });
+      vi.spyOn(apiClient, 'listPositions').mockResolvedValue({ positions: [] });
+      vi.spyOn(apiClient, 'listOrders').mockResolvedValue({ orders: [] });
+      vi.spyOn(apiClient, 'listTrades').mockResolvedValue({ trades: [] });
+
+      await useTradingStore.getState().fetchTradingData();
+      expect(useTradingStore.getState().orderHistory).toEqual([]);
+      expect(useTradingStore.getState().trades).toEqual([]);
+
+      // Subsequent post-reset fetches and USER_EVENT replace lists strictly from server payloads
+      vi.spyOn(apiClient, 'listOrders').mockResolvedValue({ orders: [postResetOrder] });
+      vi.spyOn(apiClient, 'listTrades').mockResolvedValue({ trades: [postResetTrade] });
+
+      await useTradingStore.getState().fetchOrderHistory();
+      await useTradingStore.getState().fetchTrades();
+      expect(useTradingStore.getState().orderHistory).toEqual([postResetOrder]);
+      expect(useTradingStore.getState().trades).toEqual([postResetTrade]);
+
+      await useTradingStore.getState().handleUserEvent({
+        type: 'USER_EVENT',
+        eventType: 'ORDER_FILLED',
+        title: '체결',
+        message: 'Post-reset fill',
+        symbol: 'BTCUSDT',
+        ts: 1_700_000_000_000,
+      });
+      expect(useTradingStore.getState().orderHistory).toEqual([postResetOrder]);
+      expect(useTradingStore.getState().trades).toEqual([postResetTrade]);
+    });
   });
 });

@@ -10,7 +10,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "db:generate": "prisma generate",
-    "db:push": "prisma db push"
+    "db:push": "node ../../scripts/prisma-db-push.mjs"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

@@ -40,10 +40,37 @@ if (pushResult.status !== 0) {
 
 const useProdBuild = process.env.E2E_USE_BUILD === 'true';
 const compiledEntry = path.join(serverDir, 'dist', 'index.js');
+const sharedEntry = path.join(repoRoot, 'packages', 'shared', 'dist', 'index.js');
 
-if (useProdBuild && !fs.existsSync(compiledEntry)) {
+if (!useProdBuild && !fs.existsSync(sharedEntry)) {
+  const sharedBuildResult = spawnSync(
+    'npm',
+    ['run', 'build', '-w', '@crypto-futures-sim/shared'],
+    {
+      cwd: repoRoot,
+      env: process.env,
+      stdio: 'inherit',
+      shell: isWin,
+    },
+  );
+  if (sharedBuildResult.error) {
+    console.error(
+      '[e2e-server] Failed to build @crypto-futures-sim/shared:',
+      sharedBuildResult.error,
+    );
+    process.exit(1);
+  }
+  if (sharedBuildResult.status !== 0) {
+    console.error(
+      `[e2e-server] @crypto-futures-sim/shared build failed with exit code ${sharedBuildResult.status ?? 1}`,
+    );
+    process.exit(sharedBuildResult.status ?? 1);
+  }
+}
+
+if (useProdBuild && (!fs.existsSync(compiledEntry) || !fs.existsSync(sharedEntry))) {
   console.error(
-    '[e2e-server] E2E_USE_BUILD=true requires compiled apps/server/dist/index.js. Run "npm run build" first.',
+    '[e2e-server] E2E_USE_BUILD=true requires compiled packages/shared/dist/index.js and apps/server/dist/index.js. Run "npm run build" first.',
   );
   process.exit(1);
 }

@@ -8,12 +8,10 @@ import {
 import {
   ColorType,
   CrosshairMode,
-  LineStyle,
   createChart,
   type CandlestickData,
   type HistogramData,
   type IChartApi,
-  type IPriceLine,
   type ISeriesApi,
   type MouseEventParams,
   type Time,
@@ -23,7 +21,11 @@ import { formatPrice } from '../../lib/format';
 import { useMarketStore } from '../../stores/market-store';
 import { useTradingStore } from '../../stores/trading-store';
 import { CandleLegendBar } from './CandleLegendBar';
-import { formatCandleTimestamp } from './candle-legend';
+import { formatCandleTickMark, formatCandleTimestamp } from './candle-legend';
+import {
+  reconcilePositionPriceLines,
+  type ManagedPriceLineMap,
+} from './price-lines';
 
 function isCandlestickData(value: unknown): value is CandlestickData<Time> {
   return (
@@ -89,13 +91,14 @@ export function FuturesChart() {
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram', Time> | null>(null);
-  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const priceLinesRef = useRef<ManagedPriceLineMap>(new Map());
   const lastBarTimeRef = useRef<number>(0);
   const loadedSignatureRef = useRef<string>('');
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const managedPriceLines = priceLinesRef.current;
 
     const chart = createChart(container, {
       layout: {
@@ -120,6 +123,7 @@ export function FuturesChart() {
         borderColor: '#2B3139',
         timeVisible: true,
         secondsVisible: false,
+        tickMarkFormatter: formatCandleTickMark,
       },
       width: Math.max(container.clientWidth, 300),
       height: Math.max(container.clientHeight, 360),
@@ -190,7 +194,7 @@ export function FuturesChart() {
     return () => {
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       observer.disconnect();
-      priceLinesRef.current = [];
+      managedPriceLines.clear();
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
       chartRef.current = null;
@@ -266,66 +270,7 @@ export function FuturesChart() {
     const candleSeries = candleSeriesRef.current;
     if (!candleSeries) return;
 
-    for (const line of priceLinesRef.current) {
-      candleSeries.removePriceLine(line);
-    }
-    priceLinesRef.current = [];
-
-    if (!activePosition) return;
-
-    const created: IPriceLine[] = [];
-
-    created.push(
-      candleSeries.createPriceLine({
-        price: activePosition.entryPrice,
-        color: '#F0B90B',
-        lineWidth: 1,
-        lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: `진입가 (${activePosition.side})`,
-      }),
-    );
-
-    if (activePosition.liquidationPrice > 0) {
-      created.push(
-        candleSeries.createPriceLine({
-          price: activePosition.liquidationPrice,
-          color: '#F6465D',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: '청산가 (Liq)',
-        }),
-      );
-    }
-
-    if (activePosition.takeProfitPrice !== null) {
-      created.push(
-        candleSeries.createPriceLine({
-          price: activePosition.takeProfitPrice,
-          color: '#0ECB81',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: '익절 (TP)',
-        }),
-      );
-    }
-
-    if (activePosition.stopLossPrice !== null) {
-      created.push(
-        candleSeries.createPriceLine({
-          price: activePosition.stopLossPrice,
-          color: '#F97316',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: '손절 (SL)',
-        }),
-      );
-    }
-
-    priceLinesRef.current = created;
+    reconcilePositionPriceLines(candleSeries, priceLinesRef.current, activePosition);
   }, [activePosition]);
 
   const latestCandle = useMemo(() => {

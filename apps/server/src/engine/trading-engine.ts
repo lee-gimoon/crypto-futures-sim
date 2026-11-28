@@ -48,6 +48,7 @@ import {
 } from './fill-executor.js';
 import { settleUserLiquidations } from './liquidation-settlement.js';
 import {
+  nextPostResetDate,
   toOrderDto,
   toTradeDto,
   type AccountSnapshotPayload,
@@ -166,6 +167,18 @@ export class TradingEngine {
             );
           }
 
+          if (
+            existingPos &&
+            input.leverage !== undefined &&
+            input.leverage !== existingPos.leverage
+          ) {
+            throw new AppError(
+              409,
+              'POSITION_EXISTS',
+              '보유 중인 포지션이 있을 때는 레버리지를 변경할 수 없습니다.',
+            );
+          }
+
           const nextLeverage =
             input.leverage ?? currentPref?.leverage ?? DEFAULT_LEVERAGE;
           const nextMarginMode = input.marginMode ?? currentMode;
@@ -226,7 +239,7 @@ export class TradingEngine {
           throw new AppError(401, 'UNAUTHORIZED', '유효하지 않은 사용자 세션입니다.');
         }
 
-        const [latestTrade, latestLedger] = await Promise.all([
+        const [latestTrade, latestLedger, latestOrder] = await Promise.all([
           tx.trade.findFirst({
             where: { userId },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -237,12 +250,18 @@ export class TradingEngine {
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             select: { createdAt: true },
           }),
+          tx.order.findFirst({
+            where: { userId },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { createdAt: true },
+          }),
         ]);
 
         const maxPrevMs = Math.max(
           user.lastResetAt?.getTime() ?? 0,
           latestTrade?.createdAt.getTime() ?? 0,
           latestLedger?.createdAt.getTime() ?? 0,
+          latestOrder?.createdAt.getTime() ?? 0,
         );
         const resetAt = new Date(
           Math.max(Date.now(), maxPrevMs > 0 ? maxPrevMs + 1 : 0),
@@ -315,6 +334,14 @@ export class TradingEngine {
     userId: string,
     input: CreateOrderRequest,
   ): Promise<CreateOrderResponse> {
+    if (!this.marketHub.isReadyForTrading()) {
+      throw new AppError(
+        503,
+        'MARKET_UNAVAILABLE',
+        '실시간 시세 피드가 준비되지 않아 주문을 처리할 수 없습니다.',
+      );
+    }
+
     const spec = SYMBOL_SPECS[input.symbol];
     const reduceOnly = input.reduceOnly ?? false;
     const tp = input.takeProfitPrice ?? null;
@@ -417,6 +444,20 @@ export class TradingEngine {
           }
         }
 
+        if (
+          !reduceOnly &&
+          existingPos &&
+          existingPos.side !== intendedSide &&
+          input.quantity <= existingPos.quantity + 1e-9 &&
+          (tp !== null || sl !== null)
+        ) {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            '기존 포지션을 축소하거나 청산하는 주문에는 TP/SL을 설정할 수 없습니다.',
+          );
+        }
+
         if (tp !== null || sl !== null) {
           if (
             (tp !== null &&
@@ -486,6 +527,7 @@ export class TradingEngine {
               takeProfitPrice: tp,
               stopLossPrice: sl,
               status: 'OPEN',
+              createdAt: nextPostResetDate(snapshot.user.lastResetAt),
             },
           });
 
@@ -583,7 +625,7 @@ export class TradingEngine {
           }
         }
 
-        const now = new Date();
+        const orderCreatedAt = nextPostResetDate(snapshot.user.lastResetAt);
         const txResult = await this.prisma.$transaction(async (tx) => {
           const order = await tx.order.create({
             data: {
@@ -603,7 +645,8 @@ export class TradingEngine {
               takeProfitPrice: tp,
               stopLossPrice: sl,
               status: 'FILLED',
-              filledAt: now,
+              createdAt: orderCreatedAt,
+              filledAt: orderCreatedAt,
             },
           });
 
@@ -771,6 +814,14 @@ export class TradingEngine {
     symbol: SymbolCode,
     quantity?: number,
   ): Promise<ClosePositionResponse> {
+    if (!this.marketHub.isReadyForTrading()) {
+      throw new AppError(
+        503,
+        'MARKET_UNAVAILABLE',
+        '실시간 시세 피드가 준비되지 않아 포지션을 청산할 수 없습니다.',
+      );
+    }
+
     const spec = SYMBOL_SPECS[symbol];
 
     const res = await this.userLock.withLock(userId, async () => {
@@ -813,9 +864,13 @@ export class TradingEngine {
 
         const fillPrice = roundPrice(symbol, this.marketHub.getMarkPrice(symbol));
         const closeSide = pos.side === 'LONG' ? 'SELL' : 'BUY';
-        const now = new Date();
 
         const txResult = await this.prisma.$transaction(async (tx) => {
+          const txUser = await tx.user.findUnique({
+            where: { id: userId },
+            select: { lastResetAt: true },
+          });
+          const orderCreatedAt = nextPostResetDate(txUser?.lastResetAt ?? null);
           const order = await tx.order.create({
             data: {
               userId,
@@ -834,7 +889,8 @@ export class TradingEngine {
               takeProfitPrice: null,
               stopLossPrice: null,
               status: 'FILLED',
-              filledAt: now,
+              createdAt: orderCreatedAt,
+              filledAt: orderCreatedAt,
             },
           });
 
@@ -914,6 +970,14 @@ export class TradingEngine {
     const tp = input.takeProfitPrice;
     const sl = input.stopLossPrice;
 
+    if ((tp !== null || sl !== null) && !this.marketHub.isReadyForTrading()) {
+      throw new AppError(
+        503,
+        'MARKET_UNAVAILABLE',
+        '실시간 시세 피드가 준비되지 않아 TP/SL을 설정할 수 없습니다.',
+      );
+    }
+
     if (
       (tp !== null && Math.abs(tp - roundPrice(symbol, tp)) > 1e-9) ||
       (sl !== null && Math.abs(sl - roundPrice(symbol, sl)) > 1e-9)
@@ -952,6 +1016,10 @@ export class TradingEngine {
         }
 
         const updated = await this.prisma.$transaction(async (tx) => {
+          const txUser = await tx.user.findUnique({
+            where: { id: userId },
+            select: { lastResetAt: true },
+          });
           await tx.position.update({
             where: { id: pos.id },
             data: { takeProfitPrice: tp, stopLossPrice: sl },
@@ -966,7 +1034,7 @@ export class TradingEngine {
             leverage: pos.leverage,
             takeProfitPrice: tp,
             stopLossPrice: sl,
-            createdAt: new Date(),
+            createdAt: nextPostResetDate(txUser?.lastResetAt ?? null),
           });
 
           const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);

@@ -4,6 +4,19 @@ import process from 'node:process';
 const isWin = process.platform === 'win32';
 const skipE2e = process.argv.includes('--skip-e2e');
 
+function ensureNoProxy(existing) {
+  const tokens = (existing ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  for (const required of ['localhost', '127.0.0.1']) {
+    if (!tokens.includes(required)) {
+      tokens.push(required);
+    }
+  }
+  return tokens.join(',');
+}
+
 const steps = [
   { label: 'Guardrail Audit', cmd: 'node', args: ['scripts/audit-guardrails.mjs'] },
   { label: 'Prisma Generate', cmd: 'npm', args: ['run', 'db:generate'] },
@@ -17,7 +30,11 @@ const steps = [
           label: 'Playwright E2E (Production Build)',
           cmd: 'npm',
           args: ['run', 'test:e2e'],
-          env: { E2E_USE_BUILD: 'true' },
+          env: {
+            E2E_USE_BUILD: 'true',
+            NO_PROXY: ensureNoProxy(process.env.NO_PROXY ?? process.env.no_proxy),
+            no_proxy: ensureNoProxy(process.env.no_proxy ?? process.env.NO_PROXY),
+          },
         },
       ]
     : []),

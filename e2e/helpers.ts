@@ -213,6 +213,17 @@ export interface DiagnosticsController {
   getErrors: () => ReadonlyArray<DiagnosticsEntry>;
 }
 
+function getUrlPathname(rawUrl: string | undefined): string | null {
+  if (!rawUrl) {
+    return null;
+  }
+  try {
+    return new URL(rawUrl).pathname;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Monitors pageerror, console.error, requestfailed, and /api/* 4xx/5xx responses.
  * Scoped negative expectations must complete their HTTP responses inside withExpectedHttpError().
@@ -264,6 +275,9 @@ export function attachDiagnostics(
     const rawStatus = statusMatch?.[1];
     if (rawStatus !== undefined) {
       const parsedStatus = Number(rawStatus);
+      if (parsedStatus === 404 && getUrlPathname(msg.location()?.url) === '/favicon.ico') {
+        return;
+      }
       const statusAllowed = allowlist.some((rule) => {
         if (rule.status === undefined) {
           return true;
@@ -292,13 +306,7 @@ export function attachDiagnostics(
       }
       return;
     }
-    let pathname = url;
-    try {
-      pathname = new URL(url).pathname;
-    } catch {
-      // Keep raw url string if not a standard URL
-    }
-    if (pathname === '/favicon.ico') {
+    if (status === 404 && getUrlPathname(url) === '/favicon.ico') {
       return;
     }
     if (!isAllowedHttp(method, url, status)) {
@@ -383,6 +391,12 @@ export async function registerViaUi(page: Page, user: TestUser = createUniqueUse
 }
 
 export async function loginViaUi(page: Page, email: string, password: string): Promise<void> {
+  const currentPathname = getUrlPathname(page.url());
+  if (currentPathname === '/login' || currentPathname === '/login/') {
+    // Chromium preserves window.history.state across same-URL page.goto('/login');
+    // leave /login first so direct login starts with a clean null history state.
+    await page.goto('about:blank');
+  }
   await page.goto('/login');
   await page.getByTestId('auth-email-input').fill(email);
   await page.getByTestId('auth-password-input').fill(password);
@@ -555,7 +569,7 @@ export function getErrorFeedbackLocator(page: Page, container?: Locator): Locato
     )
     .or(
       scope.getByText(
-        /실패|오류|부족|존재|유효하지|보유\s*포지션이\s*있을\s*때만|높아야|낮아야|기준\s*가격|초과할\s*수\s*없|POSITION_EXISTS|INVALID_TPSL|INVALID_ORDER|INSUFFICIENT_MARGIN/i,
+        /실패|오류|부족|존재|유효하지|보유\s*포지션이\s*있을\s*때만|변경할\s*수\s*없|포지션이\s*있|TP\/SL을\s*설정할\s*수\s*없|Cannot set TP\/SL|높아야|낮아야|기준\s*가격|초과할\s*수\s*없|POSITION_EXISTS|INVALID_TPSL|INVALID_ORDER|INSUFFICIENT_MARGIN/i,
       ),
     )
     .first();

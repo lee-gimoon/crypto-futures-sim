@@ -1,10 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { loginSchema } from '@crypto-futures-sim/shared';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { resolveRedirectTarget } from '../lib/auth-redirect';
 import { useAuthStore } from '../stores/auth-store';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTo = resolveRedirectTarget(location.state);
   const login = useAuthStore((s) => s.login);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const isLoading = useAuthStore((s) => s.isLoading);
@@ -21,9 +24,9 @@ export function LoginPage() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      navigate('/trade/BTCUSDT', { replace: true });
+      navigate(redirectTo, { replace: true });
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthenticated, navigate, redirectTo]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -38,7 +41,7 @@ export function LoginPage() {
 
     try {
       await login(parsed.data);
-      navigate('/trade/BTCUSDT', { replace: true });
+      navigate(redirectTo, { replace: true });
     } catch {
       // Error already surfaced in authStore.error
     }
@@ -117,7 +120,11 @@ export function LoginPage() {
 
         <p className="mt-5 text-center text-xs text-[#848E9C]">
           계정이 없으신가요?{' '}
-          <Link to="/register" className="font-semibold text-[#F0B90B] hover:underline">
+          <Link
+            to="/register"
+            state={location.state}
+            className="font-semibold text-[#F0B90B] hover:underline"
+          >
             회원가입 (Register)
           </Link>
         </p>

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type ConsoleMessage, type Response } from '@playwright/test';
 import {
   INITIAL_BALANCE_USDT,
   attachDiagnostics,
@@ -230,6 +230,104 @@ test.describe('Authentication & Session Lifecycle', () => {
         await expect(page).toHaveURL(/\/register/);
       },
     );
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('AUTH-04: #9 favicon asset & 0 console errors + #11.8 state.from protected redirect on login', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+
+    const faviconErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    const onInitialResponse = (res: Response) => {
+      try {
+        if (new URL(res.url()).pathname === '/favicon.ico' && res.status() >= 400) {
+          faviconErrors.push(`${res.status()} ${res.url()}`);
+        }
+      } catch {
+        // Ignore non-standard URLs
+      }
+    };
+    const onInitialConsole = (msg: ConsoleMessage) => {
+      if (msg.type() !== 'error') {
+        return;
+      }
+      let locPathname = '';
+      try {
+        locPathname = new URL(msg.location()?.url ?? '').pathname;
+      } catch {
+        // Keep empty
+      }
+      if (locPathname === '/api/auth/me' && /status of 401\b/.test(msg.text())) {
+        return;
+      }
+      consoleErrors.push(msg.text());
+    };
+
+    page.on('response', onInitialResponse);
+    page.on('console', onInitialConsole);
+
+    await page.goto('/login');
+    await expect(page.getByTestId('auth-submit-btn')).toBeVisible();
+
+    const iconLink = page.locator('head link[rel*="icon"]').first();
+    await expect(iconLink).toBeAttached();
+    const iconHref = await iconLink.getAttribute('href');
+    expect(iconHref?.trim().length ?? 0).toBeGreaterThan(0);
+
+    const resolvedIconUrl = new URL(iconHref ?? '', page.url()).toString();
+    const iconRes = await page.request.get(resolvedIconUrl);
+    expect(iconRes.status()).toBe(200);
+    const iconBody = await iconRes.body();
+    expect(iconBody.byteLength).toBeGreaterThan(0);
+
+    expect(faviconErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    page.off('response', onInitialResponse);
+    page.off('console', onInitialConsole);
+
+    // Register user, then logout so we can verify #11.8 state.from redirect
+    const user = createUniqueUser('from');
+    await registerViaUi(page, user);
+    diagnostics.markAuthenticated();
+    await logoutViaUi(page);
+    diagnostics.markUnauthenticated();
+
+    // Direct unauthenticated visit to /portfolio redirects to /login with state.from
+    await page.goto('/portfolio');
+    await expect(page).toHaveURL(/\/login/);
+
+    // Log in WITHOUT calling page.goto('/login') so router state.from is preserved
+    await page.getByTestId('auth-email-input').fill(user.email);
+    await page.getByTestId('auth-password-input').fill(user.password);
+    const loginFromPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/auth/login') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('auth-submit-btn').click();
+    expect((await loginFromPromise).status()).toBe(200);
+    diagnostics.markAuthenticated();
+
+    await expect(page).toHaveURL(/\/portfolio/);
+    expect(page.url()).not.toMatch(/\/trade\/BTCUSDT/);
+    await expect(page.getByTestId('portfolio-stats')).toBeVisible();
+
+    // Direct /login visit without state.from still defaults to /trade/BTCUSDT
+    await logoutViaUi(page);
+    diagnostics.markUnauthenticated();
+    await page.goto('/login');
+    await page.getByTestId('auth-email-input').fill(user.email);
+    await page.getByTestId('auth-password-input').fill(user.password);
+    const directLoginPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/auth/login') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('auth-submit-btn').click();
+    expect((await directLoginPromise).status()).toBe(200);
+    diagnostics.markAuthenticated();
+
+    await expect(page).toHaveURL(/\/trade\/BTCUSDT/);
+    await expect(page.getByTestId('available-balance')).toBeVisible();
 
     diagnostics.assertNoUnexpectedErrors();
   });

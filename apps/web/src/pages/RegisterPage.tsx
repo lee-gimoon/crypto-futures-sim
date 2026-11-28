@@ -1,10 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { INITIAL_BALANCE_USDT, registerSchema } from '@crypto-futures-sim/shared';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { resolveRedirectTarget } from '../lib/auth-redirect';
 import { useAuthStore } from '../stores/auth-store';
 
 export function RegisterPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTo = resolveRedirectTarget(location.state);
   const register = useAuthStore((s) => s.register);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const isLoading = useAuthStore((s) => s.isLoading);
@@ -22,9 +25,9 @@ export function RegisterPage() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      navigate('/trade/BTCUSDT', { replace: true });
+      navigate(redirectTo, { replace: true });
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthenticated, navigate, redirectTo]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -39,7 +42,7 @@ export function RegisterPage() {
 
     try {
       await register(parsed.data);
-      navigate('/trade/BTCUSDT', { replace: true });
+      navigate(redirectTo, { replace: true });
     } catch {
       // Error already surfaced in authStore.error
     }
@@ -141,7 +144,11 @@ export function RegisterPage() {
 
         <p className="mt-5 text-center text-xs text-[#848E9C]">
           이미 계정이 있으신가요?{' '}
-          <Link to="/login" className="font-semibold text-[#F0B90B] hover:underline">
+          <Link
+            to="/login"
+            state={location.state}
+            className="font-semibold text-[#F0B90B] hover:underline"
+          >
             로그인 (Login)
           </Link>
         </p>

@@ -48,6 +48,7 @@ export function OrderForm() {
     () => positions.find((p) => p.symbol === activeSymbol) ?? null,
     [positions, activeSymbol],
   );
+  const effectiveLeverage = currentPosition?.leverage ?? preference.leverage;
 
   const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('MARKET');
   const [limitPriceInput, setLimitPriceInput] = useState<string>('');
@@ -85,6 +86,8 @@ export function OrderForm() {
 
   useEffect(() => {
     setFormError(null);
+    setPrefError(null);
+    setLeverageModalOpen(false);
     setQtyInput('');
     setTpInput('');
     setSlInput('');
@@ -134,7 +137,7 @@ export function OrderForm() {
         side: 'BUY',
         type: orderType,
         marginMode: preference.marginMode,
-        leverage: preference.leverage,
+        leverage: effectiveLeverage,
         price: effectivePrice,
         referencePrice,
         quantity: effectiveQty,
@@ -147,7 +150,7 @@ export function OrderForm() {
       activeSymbol,
       orderType,
       preference.marginMode,
-      preference.leverage,
+      effectiveLeverage,
       effectivePrice,
       referencePrice,
       effectiveQty,
@@ -165,7 +168,7 @@ export function OrderForm() {
         side: 'SELL',
         type: orderType,
         marginMode: preference.marginMode,
-        leverage: preference.leverage,
+        leverage: effectiveLeverage,
         price: effectivePrice,
         referencePrice,
         quantity: effectiveQty,
@@ -178,7 +181,7 @@ export function OrderForm() {
       activeSymbol,
       orderType,
       preference.marginMode,
-      preference.leverage,
+      effectiveLeverage,
       effectivePrice,
       referencePrice,
       effectiveQty,
@@ -238,7 +241,7 @@ export function OrderForm() {
       symbol: activeSymbol,
       availableBalance,
       price: sliderPrice,
-      leverage: preference.leverage,
+      leverage: effectiveLeverage,
       percent,
       reduceOnly,
       currentPosition,
@@ -292,7 +295,7 @@ export function OrderForm() {
       side,
       type: orderType,
       marginMode: preference.marginMode,
-      leverage: preference.leverage,
+      leverage: effectiveLeverage,
       quantity: effectiveQty,
       limitPrice: orderType === 'LIMIT' ? parsedLimitPrice : undefined,
       referencePrice,
@@ -314,7 +317,7 @@ export function OrderForm() {
         side,
         type: orderType,
         marginMode: preference.marginMode,
-        leverage: preference.leverage,
+        leverage: effectiveLeverage,
         quantity: effectiveQty,
         price: orderType === 'LIMIT' ? parsedLimitPrice : undefined,
         reduceOnly,
@@ -402,7 +405,7 @@ export function OrderForm() {
           }}
           className="rounded-md border border-[#2B3139] bg-[#0B0E11] px-3 py-1.5 text-xs font-bold text-[#F0B90B] tabular-nums transition hover:border-[#F0B90B]/60"
         >
-          {preference.leverage}x
+          {effectiveLeverage}x
         </button>
       </div>
 
@@ -670,7 +673,8 @@ export function OrderForm() {
       <LeverageModal
         isOpen={leverageModalOpen}
         symbol={activeSymbol}
-        currentLeverage={preference.leverage}
+        currentLeverage={effectiveLeverage}
+        hasOpenPosition={currentPosition !== null}
         isSubmitting={updatingPref}
         errorMessage={prefError}
         onConfirm={handleLeverageConfirm}

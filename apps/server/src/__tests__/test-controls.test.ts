@@ -40,6 +40,7 @@ describe('E2E deterministic test control routes (/api/test/*)', () => {
     const app = await buildApp({
       config: loadConfig({
         ...process.env,
+        JWT_SECRET: 'test-jwt-secret-key-at-least-32-chars',
         MARKET_MODE: 'mock',
         MOCK_AUTO_TICK: 'false',
         ENABLE_TEST_CONTROLS: 'false',
@@ -66,6 +67,7 @@ describe('E2E deterministic test control routes (/api/test/*)', () => {
     const app = await buildApp({
       config: loadConfig({
         ...process.env,
+        JWT_SECRET: 'test-jwt-secret-key-at-least-32-chars',
         MARKET_MODE: 'mock',
         MOCK_AUTO_TICK: 'false',
         ENABLE_TEST_CONTROLS: 'true',
@@ -92,6 +94,7 @@ describe('E2E deterministic test control routes (/api/test/*)', () => {
     const app = await buildApp({
       config: loadConfig({
         ...process.env,
+        JWT_SECRET: 'test-jwt-secret-key-at-least-32-chars',
         MARKET_MODE: 'mock',
         MOCK_AUTO_TICK: 'false',
         ENABLE_TEST_CONTROLS: 'true',

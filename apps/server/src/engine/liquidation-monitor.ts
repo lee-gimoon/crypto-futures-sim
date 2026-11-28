@@ -47,7 +47,7 @@ export class LiquidationMonitor {
   private running = false;
 
   private readonly onTickHandler = (tick: MarketTickEvent): void => {
-    if (!this.running) return;
+    if (!this.running || !this.marketHub.isLiquidationMonitoringActive()) return;
     void this.scheduleTick(tick.symbol).catch((err: unknown) => {
       if (this.running) {
         console.error('[LiquidationMonitor] Tick evaluation error:', err);
@@ -85,6 +85,9 @@ export class LiquidationMonitor {
   }
 
   scheduleTick(symbol: SymbolCode): Promise<void> {
+    if (!this.marketHub.isLiquidationMonitoringActive()) {
+      return Promise.resolve();
+    }
     if (this.inFlightSymbols.has(symbol)) {
       this.pendingRescan.add(symbol);
       return Promise.resolve();
@@ -96,7 +99,11 @@ export class LiquidationMonitor {
         do {
           this.pendingRescan.delete(symbol);
           await this.evaluateSymbol(symbol);
-        } while (this.pendingRescan.has(symbol) && this.running);
+        } while (
+          this.pendingRescan.has(symbol) &&
+          this.running &&
+          this.marketHub.isLiquidationMonitoringActive()
+        );
       } finally {
         this.inFlightSymbols.delete(symbol);
       }
@@ -119,6 +126,7 @@ export class LiquidationMonitor {
   }
 
   private async evaluateSymbol(symbol: SymbolCode): Promise<void> {
+    if (!this.marketHub.isLiquidationMonitoringActive()) return;
     const [orderUsers, posUsers] = await Promise.all([
       this.prisma.order.findMany({
         where: { symbol, status: 'OPEN', type: 'LIMIT' },
@@ -146,6 +154,9 @@ export class LiquidationMonitor {
     symbol: SymbolCode,
   ): Promise<void> {
     const outcome = await this.userLock.withLock(userId, async () => {
+      if (!this.marketHub.isLiquidationMonitoringActive()) {
+        return { snapshot: null, events: [] };
+      }
       const markPrices = this.marketHub.getMarkPrices();
       const markPrice = markPrices[symbol];
       const preLiq = await settleUserLiquidations(

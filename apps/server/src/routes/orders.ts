@@ -11,6 +11,7 @@ import {
   type ListOrdersResponse,
 } from '@crypto-futures-sim/shared';
 import { requireAuth } from '../auth/jwt.js';
+import { getUserLastResetAt } from '../engine/account-queries.js';
 import { toOrderDto } from '../engine/mappers.js';
 import type { TradingEngine } from '../engine/trading-engine.js';
 
@@ -46,11 +47,13 @@ export function registerOrderRoutes(
       const { status, symbol, limit } = listOrdersQuerySchema.parse(
         request.query,
       );
+      const lastResetAt = await getUserLastResetAt(prisma, request.userId!);
       const rows = await prisma.order.findMany({
         where: {
           userId: request.userId!,
           ...(symbol ? { symbol } : {}),
           status: status === 'OPEN' ? 'OPEN' : { not: 'OPEN' },
+          ...(lastResetAt ? { createdAt: { gt: lastResetAt } } : {}),
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit,
