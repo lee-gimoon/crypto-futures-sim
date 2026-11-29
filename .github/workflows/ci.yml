@@ -3,7 +3,11 @@ name: CI Verification & Guardrail Audit
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - '**/*.md'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
