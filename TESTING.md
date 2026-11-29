@@ -11,7 +11,7 @@
  .githooks/pre-commit                  npm run test:regression
   ├─ Guardrail Audit (--staged)         1. Guardrail Audit (전체)
   ├─ ESLint                             2. Prisma Generate
-  └─ Typecheck (shared빌드 + 전영역)    3. ESLint
+  └─ Typecheck (shared + all)           3. ESLint
                                         4. Typecheck (shared빌드 → server → web → e2e)
                                         5. Production Build (shared → server → web)
                                         6. Vitest 123개 + V8 커버리지 임계치
