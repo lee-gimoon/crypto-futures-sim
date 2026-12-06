@@ -493,6 +493,49 @@ describe('trading-store (Node environment)', () => {
       expect(useTradingStore.getState().trades).toEqual([]);
       expect(useTradingStore.getState().account).toEqual(resetAcc);
     });
+
+    it('synchronizes account, position, and openOrders on updatePreference and adjustPositionMargin', async () => {
+      const basePos = makePosition({ leverage: 10, isolatedMargin: 950 });
+      const raisedPos = makePosition({ leverage: 20, isolatedMargin: 950 });
+      const adjustedPos = makePosition({ leverage: 20, isolatedMargin: 1_450 });
+      const limOrder = makeOrder({ id: 'ord-recalc', leverage: 20, lockedMargin: 515 });
+      const accAfterPref = makeAccount({ availableBalance: 8_535 });
+      const accAfterMargin = makeAccount({ availableBalance: 8_035, isolatedUsed: 1_450 });
+
+      useTradingStore.setState({
+        account: makeAccount({ availableBalance: 8_050 }),
+        positions: [basePos],
+        openOrders: [makeOrder({ id: 'ord-recalc', leverage: 10, lockedMargin: 985 })],
+      });
+
+      vi.spyOn(apiClient, 'updatePreference').mockResolvedValue({
+        preference: { symbol: 'BTCUSDT', leverage: 20, marginMode: 'ISOLATED' },
+        account: accAfterPref,
+        position: raisedPos,
+        openOrders: [limOrder],
+      });
+
+      await useTradingStore.getState().updatePreference({
+        symbol: 'BTCUSDT',
+        leverage: 20,
+      });
+      expect(useTradingStore.getState().preferences.BTCUSDT.leverage).toBe(20);
+      expect(useTradingStore.getState().positions[0]?.leverage).toBe(20);
+      expect(useTradingStore.getState().openOrders[0]?.lockedMargin).toBe(515);
+      expect(useTradingStore.getState().account).toEqual(accAfterPref);
+
+      vi.spyOn(apiClient, 'adjustPositionMargin').mockResolvedValue({
+        position: adjustedPos,
+        account: accAfterMargin,
+      });
+
+      await useTradingStore.getState().adjustPositionMargin('BTCUSDT', {
+        action: 'ADD',
+        amount: 500,
+      });
+      expect(useTradingStore.getState().positions[0]?.isolatedMargin).toBe(1_450);
+      expect(useTradingStore.getState().account).toEqual(accAfterMargin);
+    });
   });
 
   describe('market-store selectedOrderPrice isolation', () => {

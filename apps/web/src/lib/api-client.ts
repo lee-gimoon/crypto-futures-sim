@@ -1,5 +1,7 @@
 import type {
   AccountSummaryResponse,
+  AdjustPositionMarginRequest,
+  AdjustPositionMarginResponse,
   ApiErrorCode,
   ApiErrorResponse,
   AuthResponse,
@@ -294,6 +296,19 @@ export const apiClient = {
   ): Promise<UpdateTpSlResponse> {
     return request<UpdateTpSlResponse>(
       `/api/positions/${encodeURIComponent(symbol)}/tpsl`,
+      {
+        method: 'PATCH',
+        body,
+      },
+    );
+  },
+
+  adjustPositionMargin(
+    symbol: SymbolCode,
+    body: AdjustPositionMarginRequest,
+  ): Promise<AdjustPositionMarginResponse> {
+    return request<AdjustPositionMarginResponse>(
+      `/api/positions/${encodeURIComponent(symbol)}/margin`,
       {
         method: 'PATCH',
         body,

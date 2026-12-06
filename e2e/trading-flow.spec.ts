@@ -595,45 +595,50 @@ test.describe('Futures Trading Terminal Flow', () => {
     expect(Math.abs(qty25 - expected5x)).toBeLessThanOrEqual(stepSize + 1e-9);
     expect(qty25).toBeLessThan(expected10x * 0.75);
 
-    // Attempt leverage change (5x -> 20x) while position is open -> 409 POSITION_EXISTS
+    // Live leverage change (5x -> 20x) while position is open -> 200 OK, updates slider & badge, preserves isolatedMargin
     await page.getByTestId('leverage-btn').click();
     const leverageModal = page.getByTestId('leverage-modal');
     await expect(leverageModal).toBeVisible();
     await page.getByTestId('leverage-input').fill('20');
+    await expect(page.getByTestId('leverage-preview')).toBeVisible();
 
+    const levPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/account/preferences') &&
+        res.request().method() === 'PATCH',
+    );
+    await page.getByTestId('leverage-confirm-btn').click();
+    const levRes = await levPromise;
+    expect(levRes.status()).toBe(200);
+    await expect(leverageModal).toBeHidden();
+    await expect(page.getByTestId('leverage-btn')).toContainText('20x');
+    await expect(page.getByTestId('position-leverage-btn-BTCUSDT')).toContainText('20x');
+
+    // % slider now calculates using updated 20x effective leverage (larger than 10x)
+    await qtyInput.fill('');
+    await page.getByTestId('order-pct-25').click();
+    await expect
+      .poll(async () => Number(await qtyInput.inputValue()))
+      .toBeGreaterThan(expected10x * 1.5);
+
+    // Changing marginMode (ISOLATED -> CROSS) while position is open still returns 409 POSITION_EXISTS
     await diagnostics.withExpectedHttpError(
       { method: 'PATCH', urlIncludes: '/api/account/preferences', status: 409 },
       async () => {
+        await page.getByTestId('margin-mode-btn').click();
         const prefPromise = page.waitForResponse(
           (res) =>
             res.url().includes('/api/account/preferences') &&
             res.request().method() === 'PATCH',
         );
-        await page.getByTestId('leverage-confirm-btn').click();
+        await page.getByTestId('margin-mode-CROSS').click();
         const prefRes = await prefPromise;
         expect(prefRes.status()).toBe(409);
         const prefBody = (await prefRes.json()) as ApiErrorPayload;
         expect(prefBody.error?.code).toBe('POSITION_EXISTS');
-
-        const modalError = leverageModal
-          .locator('[data-testid="leverage-error"], [role="alert"], p.text-\\[\\#F6465D\\]')
-          .first();
-        await expect(modalError).toBeVisible();
         await expect(page.getByTestId('toast-error').first()).toBeVisible();
       },
     );
-
-    await leverageModal.getByRole('button', { name: /취소|닫기/ }).first().click();
-    await expect(leverageModal).toBeHidden();
-    await expect(page.getByTestId('leverage-btn')).toContainText('5x');
-
-    await qtyInput.fill('');
-    await page.getByTestId('order-pct-25').click();
-    await expect
-      .poll(async () => Number(await qtyInput.inputValue()))
-      .toBeGreaterThan(0);
-    const qty25After = Number(await qtyInput.inputValue());
-    expect(Math.abs(qty25After - expected5x)).toBeLessThanOrEqual(stepSize + 1e-9);
 
     // #11.1 Unknown /api/* returns unified 404 NOT_FOUND envelope; non-API SPA route redirects
     const notFoundRes = await page.request.get('/api/e2e-nonexistent-route');
@@ -883,6 +888,115 @@ test.describe('Futures Trading Terminal Flow', () => {
     await reduceOnlyCheckbox.uncheck();
     await page.getByTestId('tab-positions').click();
     await closePositionMarket(page, 'BTCUSDT');
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('TRD-08: Adjust Isolated Margin (±), live leverage badge adjustment, partial Market close (50%), and resting Limit close auto-fill', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, undefined);
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 10);
+    await selectOrderType(page, 'MARKET');
+
+    // Open ISOLATED 10x LONG 0.2 BTC @ 95,000 (IM = 1,900)
+    await page.getByTestId('order-qty-input').fill('0.2');
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    await page.getByTestId('tab-positions').click();
+    await expect(page.getByTestId('position-margin-btn-BTCUSDT')).toBeVisible();
+    const availAfterOpen = await readAvailableBalance(page);
+
+    // 1. Add +500 USDT to ISOLATED margin -> availableBalance drops by 500
+    await page.getByTestId('position-margin-btn-BTCUSDT').click();
+    await expect(page.getByTestId('adjust-margin-modal')).toBeVisible();
+    await page.getByTestId('margin-amount-input').fill('500');
+    const addMarginPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/positions/BTCUSDT/margin') &&
+        res.request().method() === 'PATCH',
+    );
+    await page.getByTestId('margin-confirm-btn').click();
+    expect((await addMarginPromise).status()).toBe(200);
+    await expect(page.getByTestId('adjust-margin-modal')).toBeHidden();
+    await expectAvailableBalanceNear(page, availAfterOpen - 500, 0.1);
+
+    // 2. Raise leverage 10x -> 20x from PositionsTable leverage badge (preserves 2,400 margin)
+    await page.getByTestId('position-leverage-btn-BTCUSDT').click();
+    await expect(page.getByTestId('leverage-modal')).toBeVisible();
+    await page.getByTestId('leverage-input').fill('20');
+    const levPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/account/preferences') &&
+        res.request().method() === 'PATCH',
+    );
+    await page.getByTestId('leverage-confirm-btn').click();
+    expect((await levPromise).status()).toBe(200);
+    await expect(page.getByTestId('leverage-modal')).toBeHidden();
+    await expect(page.getByTestId('position-leverage-btn-BTCUSDT')).toContainText('20x');
+
+    // 3. Remove 1,000 USDT margin (excess unlocked by +500 add and 10x->20x raise) -> avail rises +1,000
+    await page.getByTestId('position-margin-btn-BTCUSDT').click();
+    await page.getByTestId('margin-action-REMOVE').click();
+    await page.getByTestId('margin-amount-input').fill('1000');
+    const remMarginPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/positions/BTCUSDT/margin') &&
+        res.request().method() === 'PATCH',
+    );
+    await page.getByTestId('margin-confirm-btn').click();
+    expect((await remMarginPromise).status()).toBe(200);
+    await expect(page.getByTestId('adjust-margin-modal')).toBeHidden();
+    await expectAvailableBalanceNear(page, availAfterOpen + 500, 0.1);
+
+    // 4. Partial Market close 50% (0.1 BTC) via ClosePositionModal
+    await page.getByTestId('position-partial-close-btn-BTCUSDT').click();
+    await expect(page.getByTestId('close-position-modal')).toBeVisible();
+    await page.getByTestId('close-pct-50').click();
+    await expect(page.getByTestId('close-qty-input')).toHaveValue('0.100');
+    const partClosePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/positions/BTCUSDT/close') &&
+        res.request().method() === 'POST',
+    );
+    await page.getByTestId('close-confirm-btn').click();
+    expect((await partClosePromise).status()).toBe(200);
+    await expect(page.getByTestId('close-position-modal')).toBeHidden();
+
+    const posRow = page
+      .locator('table tbody tr')
+      .filter({ has: page.getByTestId('position-close-btn-BTCUSDT') })
+      .first();
+    await expect(posRow).toContainText('0.100 BTC');
+
+    // 5. Resting Limit close for remaining 100% (0.1 BTC) @ 96,500 via ClosePositionModal
+    await page.getByTestId('position-partial-close-btn-BTCUSDT').click();
+    await page.getByTestId('close-mode-LIMIT').click();
+    await page.getByTestId('close-price-input').fill(formatTickPrice('BTCUSDT', 96_500));
+    await page.getByTestId('close-pct-100').click();
+    const limitClosePromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('close-confirm-btn').click();
+    expect((await limitClosePromise).status()).toBe(201);
+    await expect(page.getByTestId('close-position-modal')).toBeHidden();
+
+    await page.getByTestId('tab-open-orders').click();
+    await expect(page.getByTestId('cancel-order-btn')).toHaveCount(1);
+
+    // Inject markPrice rally to 96,500 -> resting reduceOnly Limit auto-fills and closes position
+    await setMockPrice(page, 'BTCUSDT', 96_500);
+    await expect(page.getByTestId('cancel-order-btn')).toHaveCount(0);
+    await page.getByTestId('tab-positions').click();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toHaveCount(0);
 
     diagnostics.assertNoUnexpectedErrors();
   });

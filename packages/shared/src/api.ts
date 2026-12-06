@@ -1,6 +1,7 @@
 import type { KlineInterval, SymbolCode } from './constants.js';
 
 export type MarginMode = 'ISOLATED' | 'CROSS';
+export type MarginAdjustmentAction = 'ADD' | 'REMOVE';
 export type PositionSide = 'LONG' | 'SHORT';
 export type OrderSide = 'BUY' | 'SELL';
 export type OrderType = 'MARKET' | 'LIMIT' | 'TAKE_PROFIT_MARKET' | 'STOP_MARKET';
@@ -316,6 +317,9 @@ export interface UpdatePreferenceRequest {
 
 export interface UpdatePreferenceResponse {
   preference: SymbolPreferenceDto;
+  account?: AccountSummaryDto;
+  position?: EnrichedPositionDto | null;
+  openOrders?: OrderDto[];
 }
 
 export interface ResetAccountResponse {
@@ -390,6 +394,16 @@ export interface UpdateTpSlRequest {
 
 export interface UpdateTpSlResponse {
   position: EnrichedPositionDto;
+}
+
+export interface AdjustPositionMarginRequest {
+  action: MarginAdjustmentAction;
+  amount: number;
+}
+
+export interface AdjustPositionMarginResponse {
+  position: EnrichedPositionDto;
+  account: AccountSummaryDto;
 }
 
 export interface ListTradesResponse {

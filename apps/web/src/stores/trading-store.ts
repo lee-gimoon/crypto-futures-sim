@@ -4,6 +4,8 @@ import {
   DEFAULT_MARGIN_MODE,
   SYMBOLS,
   type AccountSummaryDto,
+  type AdjustPositionMarginRequest,
+  type AdjustPositionMarginResponse,
   type ClosePositionResponse,
   type CreateOrderRequest,
   type CreateOrderResponse,
@@ -70,6 +72,10 @@ export interface TradingState {
   cancelAllOrders: (symbol?: SymbolCode) => Promise<void>;
   closePosition: (symbol: SymbolCode, quantity?: number) => Promise<ClosePositionResponse>;
   updatePositionTpSl: (symbol: SymbolCode, body: UpdateTpSlRequest) => Promise<void>;
+  adjustPositionMargin: (
+    symbol: SymbolCode,
+    body: AdjustPositionMarginRequest,
+  ) => Promise<AdjustPositionMarginResponse>;
   resetAccount: () => Promise<void>;
   resetUserState: () => void;
 }
@@ -311,6 +317,16 @@ export const useTradingStore = create<TradingState>((set, get) => ({
         ...state.preferences,
         [body.symbol]: res.preference,
       },
+      ...(res.account ? { account: res.account } : {}),
+      ...(res.position !== undefined
+        ? {
+            positions:
+              res.position !== null
+                ? upsertPositionBySymbol(state.positions, res.position)
+                : state.positions.filter((p) => p.symbol !== body.symbol),
+          }
+        : {}),
+      ...(res.openOrders !== undefined ? { openOrders: res.openOrders } : {}),
     }));
     return res.preference;
   },
@@ -425,6 +441,15 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     set((state) => ({
       positions: upsertPositionBySymbol(state.positions, res.position),
     }));
+  },
+
+  async adjustPositionMargin(symbol, body) {
+    const res = await apiClient.adjustPositionMargin(symbol, body);
+    set((state) => ({
+      account: res.account,
+      positions: upsertPositionBySymbol(state.positions, res.position),
+    }));
+    return res;
   },
 
   async resetAccount() {

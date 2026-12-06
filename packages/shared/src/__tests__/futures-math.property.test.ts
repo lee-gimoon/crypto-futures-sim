@@ -9,13 +9,16 @@ import {
   calculateFundingFee,
   calculateInitialMargin,
   calculateIsolatedLiquidationPrice,
+  calculateMaintenanceMargin,
   calculateMaxOrderQuantity,
+  calculateMaxRemovableIsolatedMargin,
   calculateMergedEntryPrice,
   calculateOrderLockedMargin,
   calculateUnrealizedPnl,
   floorQuantity,
   isIsolatedLiquidated,
   isTpSlTriggered,
+  planLeverageAdjustment,
   roundPrice,
   roundQuantity,
   roundUsdt,
@@ -364,6 +367,67 @@ describe('packages/shared futures-math property-based tests (fast-check)', () =>
         },
       ),
       { numRuns: 300 },
+    );
+  });
+
+  it('guarantees maxRemovableIsolatedMargin never breaches requiredIM or causes immediate liquidation, and ISOLATED leverage raise never auto-shrinks margin', () => {
+    fc.assert(
+      fc.property(
+        symbolArb,
+        sideArb,
+        leverageArb,
+        leverageArb,
+        fc.double({ min: 100, max: 100_000, noNaN: true }),
+        fc.double({ min: 100, max: 100_000, noNaN: true }),
+        fc.double({ min: 0.01, max: 10, noNaN: true }),
+        fc.double({ min: 0, max: 5_000, noNaN: true }),
+        (symbol, side, lev, nextLev, entryPrice, markPrice, quantity, extraMargin) => {
+          const reqIM = calculateInitialMargin(entryPrice, quantity, lev);
+          const isoMargin = roundUsdt(reqIM + extraMargin);
+          const mm = calculateMaintenanceMargin(symbol, markPrice, quantity);
+          const uPnL = calculateUnrealizedPnl(side, entryPrice, markPrice, quantity);
+
+          const maxRem = calculateMaxRemovableIsolatedMargin({
+            symbol,
+            side,
+            entryPrice,
+            markPrice,
+            quantity,
+            leverage: lev,
+            isolatedMargin: isoMargin,
+          });
+
+          expect(maxRem).toBeGreaterThanOrEqual(0);
+          expect(maxRem).toBeLessThanOrEqual(extraMargin + 1e-4);
+          if (maxRem > 0) {
+            const marginAfter = roundUsdt(isoMargin - maxRem);
+            expect(marginAfter + 1e-4).toBeGreaterThanOrEqual(reqIM);
+            expect(marginAfter + uPnL + 1e-4).toBeGreaterThanOrEqual(mm);
+          }
+
+          const plan = planLeverageAdjustment({
+            position: {
+              symbol,
+              side,
+              marginMode: 'ISOLATED',
+              leverage: lev,
+              quantity,
+              entryPrice,
+              isolatedMargin: isoMargin,
+            },
+            openLimitOrders: [],
+            nextLeverage: nextLev,
+          });
+          if (nextLev >= lev) {
+            expect(plan.isolatedMarginDelta).toBe(0);
+            expect(plan.nextIsolatedMargin).toBe(isoMargin);
+          } else {
+            const nextReqIM = calculateInitialMargin(entryPrice, quantity, nextLev);
+            expect(plan.nextIsolatedMargin + 1e-5).toBeGreaterThanOrEqual(nextReqIM);
+          }
+        },
+      ),
+      { numRuns: 250 },
     );
   });
 });

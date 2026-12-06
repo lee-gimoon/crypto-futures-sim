@@ -1706,8 +1706,8 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
     expect(positionsAfter.some((p) => p.symbol === 'BTCUSDT')).toBe(false);
   });
 
-  it('blocks leverage changes with 409 POSITION_EXISTS when an open position exists (#5)', async () => {
-    const userId = await createTestUser('lev-block');
+  it('adjusts leverage live while holding a position (preserving ISOLATED margin on raise, topping up on lower, recalculating open LIMIT locks, keeping marginMode 409)', async () => {
+    const userId = await createTestUser('lev-live');
     await engine.placeOrder(userId, {
       symbol: 'BTCUSDT',
       side: 'BUY',
@@ -1717,22 +1717,41 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
       quantity: 0.1,
     });
 
+    // Margin mode change while holding a position still blocks with 409 POSITION_EXISTS
     await expect(
       engine.updatePreference(userId, {
         symbol: 'BTCUSDT',
-        leverage: 20,
+        marginMode: 'CROSS',
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'POSITION_EXISTS' });
+
+    // Raising ISOLATED leverage 10x -> 20x succeeds and preserves isolatedMargin (950 USDT)
+    const raised = await engine.updatePreferenceWithSnapshot(userId, {
+      symbol: 'BTCUSDT',
+      leverage: 20,
+    });
+    expect(raised.preference.leverage).toBe(20);
+    expect(raised.position?.leverage).toBe(20);
+    expect(raised.position?.isolatedMargin).toBeCloseTo(950, 4);
+
+    // Lowering ISOLATED leverage 20x -> 5x tops up isolatedMargin to 1,900 USDT
+    const lowered = await engine.updatePreferenceWithSnapshot(userId, {
+      symbol: 'BTCUSDT',
+      leverage: 5,
+    });
+    expect(lowered.preference.leverage).toBe(5);
+    expect(lowered.position?.leverage).toBe(5);
+    expect(lowered.position?.isolatedMargin).toBeCloseTo(1_900, 4);
 
     // Same-value leverage update remains allowed
     const samePref = await engine.updatePreference(userId, {
       symbol: 'BTCUSDT',
-      leverage: 10,
+      leverage: 5,
     });
-    expect(samePref.leverage).toBe(10);
+    expect(samePref.leverage).toBe(5);
 
-    // Resting LIMIT order without an open position on ETHUSDT does NOT block leverage change
-    await engine.placeOrder(userId, {
+    // Resting LIMIT order without an open position on ETHUSDT recalculates lockedMargin cleanly
+    const limRes = await engine.placeOrder(userId, {
       symbol: 'ETHUSDT',
       side: 'BUY',
       type: 'LIMIT',
@@ -1741,11 +1760,16 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
       quantity: 0.5,
       price: 3000,
     });
-    const ethPref = await engine.updatePreference(userId, {
+    const ethUpdated = await engine.updatePreferenceWithSnapshot(userId, {
       symbol: 'ETHUSDT',
       leverage: 25,
     });
-    expect(ethPref.leverage).toBe(25);
+    expect(ethUpdated.preference.leverage).toBe(25);
+    const updatedOrder = ethUpdated.openOrders?.find(
+      (o) => o.id === limRes.order.id,
+    );
+    expect(updatedOrder?.leverage).toBe(25);
+    expect(updatedOrder?.lockedMargin).toBeLessThan(limRes.order.lockedMargin);
   });
 
   it('rejects non-reduceOnly reducing/closing orders with TP/SL (400 INVALID_ORDER) while allowing flips and adds (#11.2)', async () => {

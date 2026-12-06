@@ -1,12 +1,26 @@
-import { useEffect, useState } from 'react';
-import { MAX_LEVERAGE, MIN_LEVERAGE, type SymbolCode } from '@crypto-futures-sim/shared';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  calculateMaxAddableIsolatedMargin,
+  MAX_LEVERAGE,
+  MIN_LEVERAGE,
+  planLeverageAdjustment,
+  type EnrichedPositionDto,
+  type OrderDto,
+  type SymbolCode,
+} from '@crypto-futures-sim/shared';
 import { X } from 'lucide-react';
+import { formatPrice, formatUsdt } from '../../lib/format';
 
 interface LeverageModalProps {
   isOpen: boolean;
   symbol: SymbolCode;
   currentLeverage: number;
   hasOpenPosition?: boolean;
+  openPosition?: EnrichedPositionDto | null;
+  openOrders?: OrderDto[];
+  availableBalance?: number;
+  walletBalance?: number;
+  isolatedUsed?: number;
   isSubmitting: boolean;
   errorMessage: string | null;
   onConfirm: (leverage: number) => Promise<void>;
@@ -20,6 +34,11 @@ export function LeverageModal({
   symbol,
   currentLeverage,
   hasOpenPosition = false,
+  openPosition = null,
+  openOrders = [],
+  availableBalance = 0,
+  walletBalance = 0,
+  isolatedUsed = 0,
   isSubmitting,
   errorMessage,
   onConfirm,
@@ -33,12 +52,52 @@ export function LeverageModal({
     }
   }, [isOpen, currentLeverage]);
 
-  if (!isOpen) return null;
-
   const clamped = Math.min(
     MAX_LEVERAGE,
     Math.max(MIN_LEVERAGE, Math.round(Number.isFinite(value) ? value : MIN_LEVERAGE)),
   );
+
+  const adjustmentPlan = useMemo(() => {
+    if (!openPosition && openOrders.length === 0) return null;
+    const limitOrders = openOrders
+      .filter((o) => o.symbol === symbol && o.type === 'LIMIT' && o.price !== null)
+      .map((o) => ({
+        price: o.price!,
+        quantity: o.quantity,
+        reduceOnly: o.reduceOnly,
+        lockedMargin: o.lockedMargin,
+      }));
+    return planLeverageAdjustment({
+      position: openPosition
+        ? {
+            symbol: openPosition.symbol,
+            side: openPosition.side,
+            marginMode: openPosition.marginMode,
+            leverage: openPosition.leverage,
+            quantity: openPosition.quantity,
+            entryPrice: openPosition.entryPrice,
+            isolatedMargin: openPosition.isolatedMargin,
+          }
+        : null,
+      openLimitOrders: limitOrders,
+      nextLeverage: clamped,
+    });
+  }, [openPosition, openOrders, symbol, clamped]);
+
+  if (!isOpen) return null;
+
+  const effectiveHasOpen = hasOpenPosition || openPosition !== null;
+  const maxAddable = calculateMaxAddableIsolatedMargin({
+    availableBalance,
+    walletBalance,
+    isolatedUsed,
+  });
+  const hasInsufficientMargin =
+    adjustmentPlan !== null &&
+    ((adjustmentPlan.isolatedMarginDelta > 0 &&
+      adjustmentPlan.isolatedMarginDelta > maxAddable + 1e-9) ||
+      (adjustmentPlan.totalMarginDelta > 0 &&
+        adjustmentPlan.totalMarginDelta > availableBalance + 1e-9));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -112,13 +171,57 @@ export function LeverageModal({
             ))}
           </div>
 
-          {hasOpenPosition && (
-            <p
+          {effectiveHasOpen && (
+            <div
               data-testid="leverage-position-notice"
-              className="rounded-md border border-[#F0B90B]/40 bg-[#F0B90B]/10 px-3 py-2 text-xs text-[#F0B90B]"
+              className="space-y-1 rounded-md border border-[#F0B90B]/40 bg-[#F0B90B]/10 px-3 py-2 text-xs text-[#F0B90B]"
             >
-              현재 심볼에 열린 포지션이 있어 레버리지 변경이 제한될 수 있습니다.
-            </p>
+              <p>
+                보유 중인 포지션과 같은 심볼 미체결 지정가 주문의 레버리지가 함께 조정됩니다.
+              </p>
+              {openPosition?.marginMode === 'ISOLATED' &&
+                clamped > openPosition.leverage && (
+                  <p className="text-[11px] text-[#EAECEF]/80">
+                    격리 레버리지 상향 시 기존 증거금은 유지되며, 초과분은 마진 제거로 직접 회수할 수 있습니다.
+                  </p>
+                )}
+            </div>
+          )}
+
+          {adjustmentPlan && clamped !== currentLeverage && (
+            <div
+              data-testid="leverage-preview"
+              className="space-y-1 rounded-lg border border-[#2B3139] bg-[#0B0E11] p-2.5 text-[11px] tabular-nums"
+            >
+              <div className="flex justify-between">
+                <span className="text-[#848E9C]">추가 필요 증거금</span>
+                <span
+                  className={
+                    hasInsufficientMargin
+                      ? 'font-semibold text-[#F6465D]'
+                      : 'text-[#EAECEF]'
+                  }
+                >
+                  {adjustmentPlan.totalMarginDelta > 0
+                    ? `+${formatUsdt(adjustmentPlan.totalMarginDelta)} USDT`
+                    : `${formatUsdt(Math.max(0, adjustmentPlan.totalMarginDelta))} USDT`}
+                </span>
+              </div>
+              {openPosition?.marginMode === 'ISOLATED' &&
+                adjustmentPlan.estimatedLiquidationPrice !== null && (
+                  <div className="flex justify-between">
+                    <span className="text-[#848E9C]">예상 청산가 (Liq. Price)</span>
+                    <span className="text-[#EAECEF]">
+                      {formatPrice(openPosition.liquidationPrice, symbol)} →{' '}
+                      <strong className="text-[#F6465D]">
+                        {adjustmentPlan.estimatedLiquidationPrice > 0
+                          ? formatPrice(adjustmentPlan.estimatedLiquidationPrice, symbol)
+                          : '-'}
+                      </strong>
+                    </span>
+                  </div>
+                )}
+            </div>
           )}
 
           {errorMessage && (
