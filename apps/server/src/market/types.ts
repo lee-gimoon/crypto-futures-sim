@@ -26,6 +26,13 @@ export interface MarketKlineEvent {
   candle: CandleDto;
 }
 
+export interface MarketFundingEvent {
+  symbol: SymbolCode;
+  fundingTime: number;
+  fundingRate: number;
+  markPrice: number;
+}
+
 export interface FeedStatusChangeEvent {
   connected: boolean;
   reason?: string;
@@ -42,6 +49,7 @@ export interface MarketFeedEventMap {
   orderbook: OrderBookDto;
   trade: MarketTradeDto;
   kline: MarketKlineEvent;
+  funding: MarketFundingEvent;
   statusChange: FeedStatusChangeEvent;
 }
 
@@ -51,6 +59,7 @@ export interface MarketHubEventMap {
   orderbook: OrderBookDto;
   trade: MarketTradeDto;
   kline: MarketKlineEvent;
+  funding: MarketFundingEvent;
   statusChange: MarketHubStatusChangeEvent;
 }
 

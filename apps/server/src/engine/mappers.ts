@@ -1,4 +1,5 @@
 import type {
+  FundingPayment,
   LedgerEntry,
   Order,
   Position,
@@ -11,6 +12,7 @@ import type {
   ComputedPositionMetrics,
   EnrichedPositionDto,
   FeeRole,
+  FundingPaymentDto,
   LedgerEntryDto,
   LedgerType,
   MarginMode,
@@ -58,13 +60,18 @@ export async function nextMonotonicTxBaseMs(
   userId: string,
   lastResetAt: Date | null,
 ): Promise<number> {
-  const [latestTrade, latestLedger] = await Promise.all([
+  const [latestTrade, latestLedger, latestFunding] = await Promise.all([
     tx.trade.findFirst({
       where: { userId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { createdAt: true },
     }),
     tx.ledgerEntry.findFirst({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { createdAt: true },
+    }),
+    tx.fundingPayment.findFirst({
       where: { userId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { createdAt: true },
@@ -76,8 +83,17 @@ export async function nextMonotonicTxBaseMs(
   const latestLedgerMs = latestLedger
     ? latestLedger.createdAt.getTime() + 1
     : 0;
+  const latestFundingMs = latestFunding
+    ? latestFunding.createdAt.getTime() + 1
+    : 0;
 
-  return Math.max(Date.now(), lastResetMs, latestTradeMs, latestLedgerMs);
+  return Math.max(
+    Date.now(),
+    lastResetMs,
+    latestTradeMs,
+    latestLedgerMs,
+    latestFundingMs,
+  );
 }
 
 export function toUserDto(user: User): UserDto {
@@ -186,5 +202,21 @@ export function toLedgerDto(entry: LedgerEntry): LedgerEntryDto {
     symbol: (entry.symbol as SymbolCode | null) ?? null,
     note: entry.note,
     createdAt: entry.createdAt.toISOString(),
+  };
+}
+
+export function toFundingPaymentDto(payment: FundingPayment): FundingPaymentDto {
+  return {
+    id: payment.id,
+    symbol: payment.symbol as SymbolCode,
+    positionSide: payment.positionSide as PositionSide,
+    marginMode: payment.marginMode as MarginMode,
+    quantity: payment.quantity,
+    markPrice: payment.markPrice,
+    fundingRate: payment.fundingRate,
+    amount: payment.amount,
+    isolatedMarginDelta: payment.isolatedMarginDelta,
+    fundingTime: payment.fundingTime.toISOString(),
+    createdAt: payment.createdAt.toISOString(),
   };
 }

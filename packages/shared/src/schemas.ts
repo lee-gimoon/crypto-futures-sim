@@ -107,6 +107,11 @@ export const listLedgerQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
 });
 
+export const listFundingQuerySchema = z.object({
+  symbol: symbolSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+
 export const leaderboardQuerySchema = z.object({
   sortBy: leaderboardSortBySchema.default('roi'),
   limit: z.coerce.number().int().min(1).max(100).default(50),

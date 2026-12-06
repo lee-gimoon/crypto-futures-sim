@@ -64,8 +64,18 @@ function ToastCard({
         </div>
         <p className="text-xs text-[#848E9C]">{toast.message}</p>
         {toast.pnl !== undefined && (
-          <p className={`text-xs font-medium tabular-nums ${getPnlColorClass(toast.pnl)}`}>
-            실현손익 (PnL): {formatPnl(toast.pnl)} USDT
+          <p
+            className={`text-xs font-medium tabular-nums ${getPnlColorClass(
+              toast.pnl,
+              Math.abs(toast.pnl) > 0 && Math.abs(toast.pnl) < 0.01 ? 4 : 2,
+            )}`}
+          >
+            {toast.pnlLabel ?? '실현손익 (PnL)'}:{' '}
+            {formatPnl(
+              toast.pnl,
+              Math.abs(toast.pnl) > 0 && Math.abs(toast.pnl) < 0.01 ? 4 : 2,
+            )}{' '}
+            USDT
           </p>
         )}
       </div>

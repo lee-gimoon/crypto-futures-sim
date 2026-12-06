@@ -8,6 +8,7 @@ import {
   type CreateOrderRequest,
   type CreateOrderResponse,
   type EnrichedPositionDto,
+  type FundingPaymentDto,
   type MarketTickerDto,
   type OrderDto,
   type SymbolCode,
@@ -29,6 +30,7 @@ export interface ToastItem {
   message: string;
   symbol?: SymbolCode;
   pnl?: number;
+  pnlLabel?: string;
   ts: number;
 }
 
@@ -46,6 +48,7 @@ export interface TradingState {
   openOrders: OrderDto[];
   orderHistory: OrderDto[];
   trades: TradeDto[];
+  fundingPayments: FundingPaymentDto[];
   toasts: ToastItem[];
   isLoading: boolean;
   isSubmitting: boolean;
@@ -60,6 +63,7 @@ export interface TradingState {
   fetchTradingData: () => Promise<void>;
   fetchOrderHistory: (symbol?: SymbolCode) => Promise<void>;
   fetchTrades: (symbol?: SymbolCode) => Promise<void>;
+  fetchFundingPayments: (symbol?: SymbolCode) => Promise<void>;
   updatePreference: (body: UpdatePreferenceRequest) => Promise<SymbolPreferenceDto>;
   placeOrder: (body: CreateOrderRequest) => Promise<CreateOrderResponse>;
   cancelOrder: (orderId: string) => Promise<void>;
@@ -113,6 +117,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   openOrders: [],
   orderHistory: [],
   trades: [],
+  fundingPayments: [],
   toasts: [],
   isLoading: false,
   isSubmitting: false,
@@ -177,10 +182,14 @@ export const useTradingStore = create<TradingState>((set, get) => ({
 
   async handleUserEvent(event) {
     let severity: ToastSeverity = 'info';
+    let pnlLabel: string | undefined;
     if (event.eventType === 'LIQUIDATION') {
       severity = 'error';
     } else if (event.eventType === 'TPSL_TRIGGERED') {
       severity = (event.pnl ?? 0) >= 0 ? 'success' : 'warning';
+    } else if (event.eventType === 'FUNDING_SETTLED') {
+      severity = (event.pnl ?? 0) >= 0 ? 'success' : 'info';
+      pnlLabel = '펀딩비 (Funding)';
     }
 
     get().addToast({
@@ -189,12 +198,14 @@ export const useTradingStore = create<TradingState>((set, get) => ({
       message: event.message,
       symbol: event.symbol,
       pnl: event.pnl,
+      pnlLabel,
       ts: event.ts,
     });
 
-    const [historyResult, tradesResult] = await Promise.allSettled([
+    const [historyResult, tradesResult, fundingResult] = await Promise.allSettled([
       apiClient.listOrders({ status: 'HISTORY', limit: 50 }),
       apiClient.listTrades({ limit: 100 }),
+      apiClient.listFundingPayments({ limit: 100 }),
     ]);
 
     set((state) => ({
@@ -204,6 +215,10 @@ export const useTradingStore = create<TradingState>((set, get) => ({
           : state.orderHistory,
       trades:
         tradesResult.status === 'fulfilled' ? tradesResult.value.trades : state.trades,
+      fundingPayments:
+        fundingResult.status === 'fulfilled'
+          ? fundingResult.value.payments
+          : state.fundingPayments,
     }));
   },
 
@@ -217,6 +232,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
       message: toast.message,
       symbol: toast.symbol,
       pnl: toast.pnl,
+      pnlLabel: toast.pnlLabel,
       ts,
     };
     set((state) => ({
@@ -233,15 +249,23 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   async fetchTradingData() {
     set({ isLoading: true });
     try {
-      const [summaryRes, prefsRes, posRes, openOrdersRes, historyRes, tradesRes] =
-        await Promise.all([
-          apiClient.getAccountSummary(),
-          apiClient.getPreferences(),
-          apiClient.listPositions(),
-          apiClient.listOrders({ status: 'OPEN', limit: 50 }),
-          apiClient.listOrders({ status: 'HISTORY', limit: 50 }),
-          apiClient.listTrades({ limit: 100 }),
-        ]);
+      const [
+        summaryRes,
+        prefsRes,
+        posRes,
+        openOrdersRes,
+        historyRes,
+        tradesRes,
+        fundingRes,
+      ] = await Promise.all([
+        apiClient.getAccountSummary(),
+        apiClient.getPreferences(),
+        apiClient.listPositions(),
+        apiClient.listOrders({ status: 'OPEN', limit: 50 }),
+        apiClient.listOrders({ status: 'HISTORY', limit: 50 }),
+        apiClient.listTrades({ limit: 100 }),
+        apiClient.listFundingPayments({ limit: 100 }),
+      ]);
 
       const mergedPrefs = createDefaultPreferences();
       for (const pref of prefsRes.preferences) {
@@ -257,6 +281,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
         openOrders: openOrdersRes.orders,
         orderHistory: historyRes.orders,
         trades: tradesRes.trades,
+        fundingPayments: fundingRes.payments,
         isLoading: false,
       });
     } catch {
@@ -272,6 +297,11 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   async fetchTrades(symbol) {
     const res = await apiClient.listTrades({ symbol, limit: 100 });
     set({ trades: res.trades });
+  },
+
+  async fetchFundingPayments(symbol) {
+    const res = await apiClient.listFundingPayments({ symbol, limit: 100 });
+    set({ fundingPayments: res.payments });
   },
 
   async updatePreference(body) {
@@ -405,6 +435,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
       openOrders: [],
       orderHistory: [],
       trades: [],
+      fundingPayments: [],
     });
   },
 
@@ -416,6 +447,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
       openOrders: [],
       orderHistory: [],
       trades: [],
+      fundingPayments: [],
       isLoading: false,
       isSubmitting: false,
     });

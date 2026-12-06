@@ -239,29 +239,36 @@ export class TradingEngine {
           throw new AppError(401, 'UNAUTHORIZED', '유효하지 않은 사용자 세션입니다.');
         }
 
-        const [latestTrade, latestLedger, latestOrder] = await Promise.all([
-          tx.trade.findFirst({
-            where: { userId },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            select: { createdAt: true },
-          }),
-          tx.ledgerEntry.findFirst({
-            where: { userId },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            select: { createdAt: true },
-          }),
-          tx.order.findFirst({
-            where: { userId },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            select: { createdAt: true },
-          }),
-        ]);
+        const [latestTrade, latestLedger, latestOrder, latestFunding] =
+          await Promise.all([
+            tx.trade.findFirst({
+              where: { userId },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              select: { createdAt: true },
+            }),
+            tx.ledgerEntry.findFirst({
+              where: { userId },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              select: { createdAt: true },
+            }),
+            tx.order.findFirst({
+              where: { userId },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              select: { createdAt: true },
+            }),
+            tx.fundingPayment.findFirst({
+              where: { userId },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              select: { createdAt: true },
+            }),
+          ]);
 
         const maxPrevMs = Math.max(
           user.lastResetAt?.getTime() ?? 0,
           latestTrade?.createdAt.getTime() ?? 0,
           latestLedger?.createdAt.getTime() ?? 0,
           latestOrder?.createdAt.getTime() ?? 0,
+          latestFunding?.createdAt.getTime() ?? 0,
         );
         const resetAt = new Date(
           Math.max(Date.now(), maxPrevMs > 0 ? maxPrevMs + 1 : 0),

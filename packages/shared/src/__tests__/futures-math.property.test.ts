@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   SYMBOLS,
   SYMBOL_SPECS,
+  allocateFundingPayment,
   calculateAccountMetrics,
   calculateFee,
+  calculateFundingFee,
   calculateInitialMargin,
   calculateIsolatedLiquidationPrice,
   calculateMaxOrderQuantity,
@@ -303,6 +305,65 @@ describe('packages/shared futures-math property-based tests (fast-check)', () =>
         }
       }),
       { numRuns: 200 },
+    );
+  });
+
+  it('guarantees funding fee antisymmetry and wallet/isolated margin invariants across all allocations', () => {
+    fc.assert(
+      fc.property(
+        marginModeArb,
+        fc.double({ min: 1, max: 200_000, noNaN: true }),
+        fc.double({ min: 0.001, max: 50, noNaN: true }),
+        fc.double({ min: -0.05, max: 0.05, noNaN: true }),
+        fc.double({ min: 0, max: 10_000, noNaN: true }),
+        fc.double({ min: 0, max: 10_000, noNaN: true }),
+        fc.double({ min: 0, max: 10_000, noNaN: true }),
+        fc.double({ min: 0, max: 20_000, noNaN: true }),
+        (
+          marginMode,
+          markPrice,
+          quantity,
+          fundingRate,
+          isolatedMarginRaw,
+          otherIsolatedRaw,
+          freeWalletRaw,
+          availableBalance,
+        ) => {
+          const longFee = calculateFundingFee('LONG', markPrice, quantity, fundingRate);
+          const shortFee = calculateFundingFee('SHORT', markPrice, quantity, fundingRate);
+          expect(Math.abs(longFee + shortFee)).toBeLessThanOrEqual(1e-6);
+
+          const isolatedMargin = marginMode === 'ISOLATED' ? roundUsdt(isolatedMarginRaw) : 0;
+          const otherIsolatedUsed = roundUsdt(otherIsolatedRaw);
+          const walletBalance = roundUsdt(otherIsolatedUsed + isolatedMargin + freeWalletRaw);
+
+          const res = allocateFundingPayment({
+            marginMode,
+            fundingFee: longFee,
+            walletBalance,
+            availableBalance,
+            isolatedMargin,
+            otherIsolatedUsed,
+          });
+
+          expect(res.isolatedMarginAfter).toBeGreaterThanOrEqual(0);
+          expect(res.walletBalanceAfter + 1e-6).toBeGreaterThanOrEqual(
+            otherIsolatedUsed + res.isolatedMarginAfter,
+          );
+          expect(
+            Math.abs(res.walletBalanceAfter - walletBalance - res.actualAmount),
+          ).toBeLessThanOrEqual(1e-5);
+          expect(
+            Math.abs(
+              res.isolatedMarginAfter - isolatedMargin - res.isolatedMarginDelta,
+            ),
+          ).toBeLessThanOrEqual(1e-5);
+          if (longFee >= 0) {
+            expect(res.isolatedMarginDelta).toBe(0);
+          }
+        },
+      ),
+      { numRuns: 300 },
     );
   });
 });

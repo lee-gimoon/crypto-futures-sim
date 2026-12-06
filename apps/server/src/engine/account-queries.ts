@@ -109,7 +109,7 @@ export async function queryPortfolioStats(
     ? { userId, createdAt: { gt: user.lastResetAt } }
     : { userId };
 
-  const [trades, ledgerEntries] = await Promise.all([
+  const [trades, ledgerEntries, fundingAgg] = await Promise.all([
     prisma.trade.findMany({
       where: afterResetWhere,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -117,6 +117,10 @@ export async function queryPortfolioStats(
     prisma.ledgerEntry.findMany({
       where: afterResetWhere,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }),
+    prisma.fundingPayment.aggregate({
+      where: afterResetWhere,
+      _sum: { amount: true },
     }),
   ]);
 
@@ -151,6 +155,7 @@ export async function queryPortfolioStats(
     trades.reduce((acc, t) => acc + t.realizedPnl, 0),
   );
   const totalFees = roundUsdt(trades.reduce((acc, t) => acc + t.fee, 0));
+  const totalFundingFee = roundUsdt(fundingAgg._sum.amount ?? 0);
   const bestTradePnl =
     closingList.length > 0
       ? roundUsdt(Math.max(...closingList.map((t) => t.realizedPnl)))
@@ -209,6 +214,7 @@ export async function queryPortfolioStats(
     profitFactor,
     totalRealizedPnl,
     totalFees,
+    totalFundingFee,
     bestTradePnl,
     worstTradePnl,
     maxDrawdownPercent: roundToDecimals(maxDd, 2),

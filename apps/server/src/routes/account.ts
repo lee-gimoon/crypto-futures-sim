@@ -1,17 +1,20 @@
 import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import {
+  listFundingQuerySchema,
   listLedgerQuerySchema,
   updatePreferenceSchema,
   type AccountSummaryResponse,
   type LedgerResponse,
+  type ListFundingPaymentsResponse,
   type PortfolioResponse,
   type PreferencesResponse,
   type ResetAccountResponse,
   type UpdatePreferenceResponse,
 } from '@crypto-futures-sim/shared';
 import { requireAuth } from '../auth/jwt.js';
-import { toLedgerDto } from '../engine/mappers.js';
+import { getUserLastResetAt } from '../engine/account-queries.js';
+import { toFundingPaymentDto, toLedgerDto } from '../engine/mappers.js';
 import type { TradingEngine } from '../engine/trading-engine.js';
 
 export interface AccountRoutesDeps {
@@ -84,6 +87,25 @@ export function registerAccountRoutes(
         take: limit,
       });
       return { entries: rows.map(toLedgerDto) };
+    },
+  );
+
+  app.get(
+    '/api/account/funding',
+    { preHandler: [requireAuth] },
+    async (request): Promise<ListFundingPaymentsResponse> => {
+      const { symbol, limit } = listFundingQuerySchema.parse(request.query);
+      const lastResetAt = await getUserLastResetAt(prisma, request.userId!);
+      const rows = await prisma.fundingPayment.findMany({
+        where: {
+          userId: request.userId!,
+          ...(symbol ? { symbol } : {}),
+          ...(lastResetAt ? { createdAt: { gt: lastResetAt } } : {}),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+      });
+      return { payments: rows.map(toFundingPaymentDto) };
     },
   );
 }

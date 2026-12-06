@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  calculateFundingFee,
   SYMBOL_SPECS,
   type EnrichedPositionDto,
   type SymbolCode,
 } from '@crypto-futures-sim/shared';
 import { ApiError } from '../../lib/api-client';
 import {
+  formatFundingRate,
   formatPercent,
   formatPnl,
   formatPrice,
@@ -18,6 +20,7 @@ import { useTradingStore } from '../../stores/trading-store';
 import { TpSlModal } from './TpSlModal';
 
 export function PositionsTable() {
+  const tickers = useMarketStore((s) => s.tickers);
   const positions = useTradingStore((s) => s.positions);
   const closePosition = useTradingStore((s) => s.closePosition);
   const updatePositionTpSl = useTradingStore((s) => s.updatePositionTpSl);
@@ -72,7 +75,7 @@ export function PositionsTable() {
   return (
     <>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[820px] text-left text-xs">
+        <table className="w-full min-w-[940px] text-left text-xs">
           <thead>
             <tr className="border-b border-[#2B3139] text-[11px] text-[#848E9C]">
               <th className="px-3 py-2 font-medium">심볼 (Symbol)</th>
@@ -82,6 +85,7 @@ export function PositionsTable() {
               <th className="px-3 py-2 font-medium">청산가 (Liq. Price)</th>
               <th className="px-3 py-2 font-medium">증거금 (Margin)</th>
               <th className="px-3 py-2 font-medium">미실현 손익 (uPnL)</th>
+              <th className="px-3 py-2 font-medium">예상 펀딩비 (Est. Funding)</th>
               <th className="px-3 py-2 font-medium">TP / SL</th>
               <th className="px-3 py-2 text-right font-medium">작업</th>
             </tr>
@@ -94,6 +98,13 @@ export function PositionsTable() {
                 pos.marginMode === 'ISOLATED'
                   ? pos.isolatedMargin
                   : pos.initialMargin;
+              const fundingRate = tickers[pos.symbol]?.fundingRate ?? 0;
+              const estFunding = calculateFundingFee(
+                pos.side,
+                pos.markPrice,
+                pos.quantity,
+                fundingRate,
+              );
               return (
                 <tr key={pos.id} className="hover:bg-[#1E2329]/50">
                   <td className="px-3 py-2.5">
@@ -135,6 +146,15 @@ export function PositionsTable() {
                   <td className={`px-3 py-2.5 font-semibold tabular-nums ${getPnlColorClass(pos.unrealizedPnl)}`}>
                     <div>{formatPnl(pos.unrealizedPnl)} USDT</div>
                     <div className="text-[11px]">({formatPercent(pos.roePercent)})</div>
+                  </td>
+                  <td
+                    data-testid={`position-est-funding-${pos.symbol}`}
+                    className={`px-3 py-2.5 font-medium tabular-nums ${getPnlColorClass(estFunding, 4)}`}
+                  >
+                    <div>{formatPnl(estFunding, 4)} USDT</div>
+                    <div className="text-[10px] text-[#848E9C]">
+                      ({formatFundingRate(fundingRate)})
+                    </div>
                   </td>
                   <td className="px-3 py-2.5 text-[11px] tabular-nums">
                     <div className="text-[#0ECB81]">

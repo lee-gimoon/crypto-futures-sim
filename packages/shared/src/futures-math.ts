@@ -48,6 +48,22 @@ export interface ComputedAccountResult {
   isCrossLiquidated: boolean;
 }
 
+export interface FundingAllocationInput {
+  marginMode: MarginMode;
+  fundingFee: number;
+  walletBalance: number;
+  availableBalance: number;
+  isolatedMargin: number;
+  otherIsolatedUsed: number;
+}
+
+export interface FundingAllocationResult {
+  actualAmount: number;
+  walletBalanceAfter: number;
+  isolatedMarginDelta: number;
+  isolatedMarginAfter: number;
+}
+
 function decimalsFromStep(step: number): number {
   const str = step.toString();
   const dot = str.indexOf('.');
@@ -125,6 +141,113 @@ export function calculateRoePercent(unrealizedPnl: number, initialMargin: number
 export function calculateFee(price: number, quantity: number, role: FeeRole): number {
   const rate = role === 'MAKER' ? MAKER_FEE_RATE : TAKER_FEE_RATE;
   return roundUsdt(price * quantity * rate);
+}
+
+/**
+ * Standard Binance USDT-M perpetual funding fee formula:
+ * fundingFee = -sideSign * (markPrice * quantity) * fundingRate
+ * Positive return value => user receives USDT; negative => user pays USDT.
+ */
+export function calculateFundingFee(
+  side: PositionSide,
+  markPrice: number,
+  quantity: number,
+  fundingRate: number,
+): number {
+  if (
+    !Number.isFinite(markPrice) ||
+    !Number.isFinite(quantity) ||
+    !Number.isFinite(fundingRate) ||
+    markPrice <= 0 ||
+    quantity <= 0 ||
+    fundingRate === 0
+  ) {
+    return 0;
+  }
+  const sideSign = side === 'LONG' ? 1 : -1;
+  const raw = roundUsdt(-sideSign * markPrice * quantity * fundingRate);
+  return raw === 0 ? 0 : raw;
+}
+
+/**
+ * Allocates a funding settlement across walletBalance and isolatedMargin
+ * following Binance USDT-M standard rules:
+ * - Credits (+): always credited to walletBalance (isolatedMargin unchanged).
+ * - CROSS debits (-): deducted from walletBalance, clamped at otherIsolatedUsed.
+ * - ISOLATED debits (-): deducted from free available balance first (bounded by
+ *   crossWalletBalance so other positions' margins are never touched); any shortfall
+ *   is deducted from this position's isolatedMargin (clamped at 0) and walletBalance.
+ */
+export function allocateFundingPayment(
+  params: FundingAllocationInput,
+): FundingAllocationResult {
+  const walletBalance = roundUsdt(params.walletBalance);
+  const isolatedMargin = roundUsdt(Math.max(0, params.isolatedMargin));
+  const otherIsolatedUsed = roundUsdt(Math.max(0, params.otherIsolatedUsed));
+  const fundingFee = roundUsdt(params.fundingFee);
+
+  if (fundingFee === 0) {
+    return {
+      actualAmount: 0,
+      walletBalanceAfter: walletBalance,
+      isolatedMarginDelta: 0,
+      isolatedMarginAfter: isolatedMargin,
+    };
+  }
+
+  if (fundingFee > 0) {
+    return {
+      actualAmount: fundingFee,
+      walletBalanceAfter: roundUsdt(walletBalance + fundingFee),
+      isolatedMarginDelta: 0,
+      isolatedMarginAfter: isolatedMargin,
+    };
+  }
+
+  const cost = roundUsdt(-fundingFee);
+
+  if (params.marginMode === 'CROSS') {
+    const walletBalanceAfter = roundUsdt(
+      Math.max(otherIsolatedUsed, walletBalance - cost),
+    );
+    const actualAmount = roundUsdt(walletBalanceAfter - walletBalance);
+    return {
+      actualAmount: actualAmount === 0 ? 0 : actualAmount,
+      walletBalanceAfter,
+      isolatedMarginDelta: 0,
+      isolatedMarginAfter: isolatedMargin,
+    };
+  }
+
+  // ISOLATED debit: free available balance first, then shortfall from this position's isolatedMargin
+  const crossWalletCap = Math.max(
+    0,
+    roundUsdt(walletBalance - otherIsolatedUsed - isolatedMargin),
+  );
+  const usableAvailable = Math.max(
+    0,
+    roundUsdt(Math.min(Math.max(0, params.availableBalance), crossWalletCap)),
+  );
+  const paidFromAvailable = roundUsdt(Math.min(cost, usableAvailable));
+  const shortfall = roundUsdt(cost - paidFromAvailable);
+  const paidFromIsolated =
+    shortfall > 0 ? roundUsdt(Math.min(shortfall, isolatedMargin)) : 0;
+
+  const totalPaid = roundUsdt(paidFromAvailable + paidFromIsolated);
+  const actualAmount = totalPaid > 0 ? roundUsdt(-totalPaid) : 0;
+  const isolatedMarginDelta =
+    paidFromIsolated > 0 ? roundUsdt(-paidFromIsolated) : 0;
+  const isolatedMarginAfter = roundUsdt(
+    Math.max(0, isolatedMargin - paidFromIsolated),
+  );
+  const walletBalanceAfter = roundUsdt(walletBalance + actualAmount);
+
+  return {
+    actualAmount,
+    walletBalanceAfter,
+    isolatedMarginDelta,
+    isolatedMarginAfter,
+  };
 }
 
 export function calculateOrderLockedMargin(

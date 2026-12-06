@@ -21,9 +21,10 @@ model User {
 
   preferences    UserSymbolPreference[]
   positions      Position[]
-  orders         Order[]
-  trades         Trade[]
-  ledgerEntries  LedgerEntry[]
+  orders          Order[]
+  trades          Trade[]
+  ledgerEntries   LedgerEntry[]
+  fundingPayments FundingPayment[]
 }
 
 model UserSymbolPreference {
@@ -113,7 +114,7 @@ model Trade {
 model LedgerEntry {
   id           String   @id @default(cuid())
   userId       String
-  type         String   // INITIAL_SEED | REALIZED_PNL | FEE | LIQUIDATION | RESET
+  type         String   // INITIAL_SEED | REALIZED_PNL | FEE | FUNDING_FEE | LIQUIDATION | RESET
   amount       Float
   balanceAfter Float
   symbol       String?
@@ -123,4 +124,25 @@ model LedgerEntry {
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model FundingPayment {
+  id                  String   @id @default(cuid())
+  userId              String
+  symbol              String
+  positionSide        String   // LONG | SHORT
+  marginMode          String   // ISOLATED | CROSS
+  quantity            Float
+  markPrice           Float
+  fundingRate         Float
+  amount              Float
+  isolatedMarginDelta Float    @default(0)
+  fundingTime         DateTime
+  createdAt           DateTime @default(now())
+
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol, fundingTime])
+  @@index([userId, createdAt])
+  @@index([fundingTime])
 }

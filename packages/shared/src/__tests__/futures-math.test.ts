@@ -4,9 +4,11 @@ import {
   MAKER_FEE_RATE,
   SYMBOL_SPECS,
   TAKER_FEE_RATE,
+  allocateFundingPayment,
   calculateAccountMetrics,
   calculateCrossLiquidationPrice,
   calculateFee,
+  calculateFundingFee,
   calculateInitialMargin,
   calculateIsolatedLiquidationPrice,
   calculateMaintenanceMargin,
@@ -210,6 +212,138 @@ describe('packages/shared futures-math exhaustive unit tests', () => {
         10_000,
       );
       expect(qty50).toBeLessThanOrEqual(qty100 / 2 + 0.001);
+    });
+  });
+
+  describe('Funding fee calculation & Binance standard margin allocation', () => {
+    it('computes directional funding fees for positive, negative, and zero rates', () => {
+      // Positive funding rate: LONG pays (-), SHORT receives (+)
+      expect(calculateFundingFee('LONG', 95_000, 0.1, 0.0001)).toBe(-0.95);
+      expect(calculateFundingFee('SHORT', 95_000, 0.1, 0.0001)).toBe(0.95);
+
+      // Negative funding rate: LONG receives (+), SHORT pays (-)
+      expect(calculateFundingFee('LONG', 95_000, 0.1, -0.0002)).toBe(1.9);
+      expect(calculateFundingFee('SHORT', 95_000, 0.1, -0.0002)).toBe(-1.9);
+
+      // Zero or invalid inputs return normalized 0 (never -0)
+      expect(Object.is(calculateFundingFee('LONG', 95_000, 0.1, 0), 0)).toBe(true);
+      expect(calculateFundingFee('LONG', 0, 0.1, 0.0001)).toBe(0);
+      expect(calculateFundingFee('LONG', 95_000, 0, 0.0001)).toBe(0);
+      expect(calculateFundingFee('LONG', Number.NaN, 0.1, 0.0001)).toBe(0);
+    });
+
+    it('credits positive funding directly to walletBalance without changing isolatedMargin', () => {
+      const res = allocateFundingPayment({
+        marginMode: 'ISOLATED',
+        fundingFee: 12.5,
+        walletBalance: 10_000,
+        availableBalance: 9_000,
+        isolatedMargin: 1_000,
+        otherIsolatedUsed: 0,
+      });
+      expect(res).toEqual({
+        actualAmount: 12.5,
+        walletBalanceAfter: 10_012.5,
+        isolatedMarginDelta: 0,
+        isolatedMarginAfter: 1_000,
+      });
+    });
+
+    it('deducts ISOLATED funding from availableBalance first, then shortfall from isolatedMargin', () => {
+      // Fully covered by availableBalance -> isolatedMargin unchanged
+      const covered = allocateFundingPayment({
+        marginMode: 'ISOLATED',
+        fundingFee: -15,
+        walletBalance: 2_000,
+        availableBalance: 1_000,
+        isolatedMargin: 1_000,
+        otherIsolatedUsed: 0,
+      });
+      expect(covered).toEqual({
+        actualAmount: -15,
+        walletBalanceAfter: 1_985,
+        isolatedMarginDelta: 0,
+        isolatedMarginAfter: 1_000,
+      });
+
+      // Partially covered: 10 from available, 25 shortfall from isolatedMargin
+      const partial = allocateFundingPayment({
+        marginMode: 'ISOLATED',
+        fundingFee: -35,
+        walletBalance: 1_510,
+        availableBalance: 10,
+        isolatedMargin: 1_000,
+        otherIsolatedUsed: 500,
+      });
+      expect(partial).toEqual({
+        actualAmount: -35,
+        walletBalanceAfter: 1_475,
+        isolatedMarginDelta: -25,
+        isolatedMarginAfter: 975,
+      });
+
+      // Extreme debit clamps isolatedMargin at 0 and protects otherIsolatedUsed
+      const clamped = allocateFundingPayment({
+        marginMode: 'ISOLATED',
+        fundingFee: -500,
+        walletBalance: 600,
+        availableBalance: 0,
+        isolatedMargin: 100,
+        otherIsolatedUsed: 500,
+      });
+      expect(clamped).toEqual({
+        actualAmount: -100,
+        walletBalanceAfter: 500,
+        isolatedMarginDelta: -100,
+        isolatedMarginAfter: 0,
+      });
+    });
+
+    it('deducts CROSS funding from walletBalance while protecting otherIsolatedUsed floor', () => {
+      const normal = allocateFundingPayment({
+        marginMode: 'CROSS',
+        fundingFee: -25,
+        walletBalance: 1_000,
+        availableBalance: 500,
+        isolatedMargin: 0,
+        otherIsolatedUsed: 200,
+      });
+      expect(normal).toEqual({
+        actualAmount: -25,
+        walletBalanceAfter: 975,
+        isolatedMarginDelta: 0,
+        isolatedMarginAfter: 0,
+      });
+
+      const floored = allocateFundingPayment({
+        marginMode: 'CROSS',
+        fundingFee: -500,
+        walletBalance: 250,
+        availableBalance: 0,
+        isolatedMargin: 0,
+        otherIsolatedUsed: 200,
+      });
+      expect(floored).toEqual({
+        actualAmount: -50,
+        walletBalanceAfter: 200,
+        isolatedMarginDelta: 0,
+        isolatedMarginAfter: 0,
+      });
+
+      const zero = allocateFundingPayment({
+        marginMode: 'CROSS',
+        fundingFee: 0,
+        walletBalance: 1_000,
+        availableBalance: 1_000,
+        isolatedMargin: 0,
+        otherIsolatedUsed: 0,
+      });
+      expect(zero).toEqual({
+        actualAmount: 0,
+        walletBalanceAfter: 1_000,
+        isolatedMarginDelta: 0,
+        isolatedMarginAfter: 0,
+      });
     });
   });
 });

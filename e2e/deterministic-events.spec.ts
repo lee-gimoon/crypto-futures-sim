@@ -11,7 +11,9 @@ import {
   selectOrderType,
   setLeverage,
   setMarginMode,
+  setMockFundingRate,
   setMockPrice,
+  triggerMockFunding,
 } from './helpers';
 
 test.describe('Deterministic Live-Tick Events (LIMIT Fill, TP/SL Trigger, Liquidation)', () => {
@@ -216,6 +218,108 @@ test.describe('Deterministic Live-Tick Events (LIMIT Fill, TP/SL Trigger, Liquid
       .first();
     await expect(closeRow).toBeVisible();
     expect((await closeRow.innerText()).replace(/,/g, '')).toContain('92500');
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('DET-05: Funding fee settles over WebSocket, updates balance/toast/Funding History tab, and reflects on Portfolio & Ledger', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, createUniqueUser('det5'));
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 10);
+    await selectOrderType(page, 'MARKET');
+    await page.getByTestId('order-qty-input').fill('0.1');
+
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    // Set positive funding rate (+0.1000%) and verify live Est. Funding on PositionsTable (-9.5000 USDT)
+    await setMockFundingRate(page, 'BTCUSDT', 0.001);
+    await page.getByTestId('tab-positions').click();
+    const estCell = page.getByTestId('position-est-funding-BTCUSDT');
+    await expect(estCell).toBeVisible();
+    await expect(estCell).toContainText('-9.5000 USDT');
+
+    const balBeforeFunding = await readAvailableBalance(page);
+
+    // Trigger deterministic funding settlement -> LONG pays 9.5 USDT from available balance
+    const settleResult = await triggerMockFunding(page, {
+      symbol: 'BTCUSDT',
+      fundingRate: 0.001,
+    });
+    expect(settleResult.settledCount).toBeGreaterThanOrEqual(1);
+    expect(settleResult.liquidatedCount).toBe(0);
+
+    await expect(
+      page.getByTestId('toast-info').filter({ hasText: '펀딩비 정산 완료' }).first(),
+    ).toBeVisible();
+    await expectAvailableBalanceNear(page, balBeforeFunding - 9.5, 0.05);
+
+    // Verify Funding History tab on TradePage
+    await page.getByTestId('tab-funding-history').click();
+    const tradeFundingRow = page.getByTestId('funding-history-row').first();
+    await expect(tradeFundingRow).toBeVisible();
+    await expect(tradeFundingRow).toContainText('BTCUSDT');
+    await expect(tradeFundingRow).toContainText('-9.5000 USDT');
+
+    // Navigate to PortfolioPage and verify cumulative funding card, Funding tab, and FUNDING_FEE ledger row
+    await page.goto('/portfolio');
+    await expect(page.getByTestId('portfolio-total-funding')).toContainText('-9.5000 USDT');
+
+    await page.getByTestId('portfolio-tab-funding').click();
+    await expect(page.getByTestId('funding-history-row').first()).toContainText('-9.5000 USDT');
+
+    await page.getByTestId('portfolio-tab-ledger').click();
+    await expect(
+      page.locator('table tbody tr').filter({ hasText: 'FUNDING_FEE' }).first(),
+    ).toBeVisible();
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
+
+  test('DET-06: ISOLATED funding shortfall deducts from isolatedMargin and triggers immediate liquidation over WebSocket', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await registerViaUi(page, createUniqueUser('det6'));
+    diagnostics.markAuthenticated();
+
+    await setMarginMode(page, 'ISOLATED');
+    await setLeverage(page, 100);
+    await selectOrderType(page, 'MARKET');
+    await page.getByTestId('order-pct-100').click();
+
+    const openPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/orders') && res.request().method() === 'POST',
+    );
+    await page.getByTestId('submit-long-btn').click();
+    expect((await openPromise).status()).toBe(201);
+
+    await page.getByTestId('tab-positions').click();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toBeVisible();
+
+    // Large positive funding rate (+1.0000%) drains isolatedMargin below MMR -> immediate liquidation!
+    const settleResult = await triggerMockFunding(page, {
+      symbol: 'BTCUSDT',
+      fundingRate: 0.01,
+    });
+    expect(settleResult.settledCount).toBeGreaterThanOrEqual(1);
+    expect(settleResult.liquidatedCount).toBeGreaterThanOrEqual(1);
+
+    await expect(page.getByTestId('toast-error').first()).toBeVisible();
+    await expect(page.getByTestId('position-close-btn-BTCUSDT')).toHaveCount(0);
+
+    await page.getByTestId('tab-funding-history').click();
+    const row = page.getByTestId('funding-history-row').first();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText('격리 증거금');
 
     diagnostics.assertNoUnexpectedErrors();
   });
