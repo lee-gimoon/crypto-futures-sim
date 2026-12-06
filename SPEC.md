@@ -27,20 +27,21 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
    - 주문 유형: **시장가(`MARKET`)**, **지정가(`LIMIT`)**, **익절(`TAKE_PROFIT_MARKET`)**, **손절(`STOP_MARKET`)**, **`reduceOnly`** 옵션
    - 레버리지: **`1x ~ 100x`** (심볼별 사용자 설정 DB 저장)
    - 수수료: **Maker `0.02%` (`0.0002`)**, **Taker `0.05%` (`0.0005`)**
-   - 서버 상시 체결·청산 엔진: 마크가/체결가 틱마다 지정가 체결, TP/SL 트리거(OCO 정리), 격리·교차 자동 강제청산 수행
+   - 펀딩비(Funding Fee) 정산: 바이낸스 8시간 정시(UTC `00:00`/`08:00`/`16:00`) 실시간 정산, 바이낸스 표준 차감 규칙(수취는 지갑 적립, 지불은 가용 잔고 우선 차감 후 부족분만 격리 증거금 차감 + 즉시 강제청산 재평가), `(userId, symbol, fundingTime)` DB 유니크 제약으로 이중 정산 방지
+   - 서버 상시 체결·청산·펀딩 엔진: 마크가/체결가 틱마다 지정가 체결, TP/SL 트리거(OCO 정리), 격리·교차 자동 강제청산 및 정시 펀딩비 정산 수행
 4. **프론트엔드 화면 (다크 프로 트레이딩 UI · 한국어 기본 + 선물 용어 영문 병기)**
    - `/trade/:symbol` (기본 `/trade/BTCUSDT`): 바이낸스 스타일 3컬럼 프로 트레이딩 터미널
      - 상단 네비게이션 + 심볼 선택/24h 티커·마크가·펀딩비·피드상태 바
      - 메인 차트: **TradingView Lightweight Charts** (`1m/5m/15m/1h/4h/1d` 캔들 + 거래량 + 로컬 시간(KST) X축·크로스헤어 + 캔들 호버 OHLCV/등락률/진폭 `CandleLegendBar` + 내 진입가·청산가·TP/SL 증분(`applyOptions`) 수평선)
      - 실시간 호가창(클릭 시 지정가 자동 입력) & 최근 체결 내역 탭
      - 주문 패널(교차/격리 전환, 레버리지 모달 — 포지션 보유 중 `effectiveLeverage` 반영 및 `409 POSITION_EXISTS` 안내, 지정가/시장가 탭, 수량/USDT 입력, 25/50/75/100% 슬라이더, TP/SL 체크박스, 예상 필요증거금·예상 청산가 미리보기, 롱 매수/숏 매도 버튼)
-     - 하단 탭: 보유 포지션(실시간 uPnL·ROE%·청산가·TP/SL 편집·시장가 청산), 미체결 주문(개별/전체 취소), 주문 내역, 체결 내역
-   - `/portfolio`: 계좌 요약(총자산·지갑잔고·가용잔고·uPnL·실현손익·ROI%), 승률·Profit Factor·최고/최저 거래, 수익 곡선 차트, 체결/원장 내역, 계좌 리셋 모달
+     - 하단 탭: 보유 포지션(실시간 uPnL·ROE%·청산가·예상 펀딩비·TP/SL 편집·시장가 청산), 미체결 주문(개별/전체 취소), 주문 내역, 체결 내역, 펀딩 내역
+   - `/portfolio`: 계좌 요약(총자산·지갑잔고·가용잔고·uPnL·실현손익·누적 수수료·누적 펀딩비·ROI%), 승률·Profit Factor·최고/최저 거래, 수익 곡선 차트, 체결/펀딩/원장 내역, 계좌 리셋 모달
    - `/leaderboard`: 전체 등록 유저 실시간 마크가 반영 수익률(`ROI%`) / 실현손익 / 승률 랭킹(DB SQL 집계), 내 순위 하이라이트
    - `/login`, `/register`: 인증 화면 (`ProtectedRoute` 미인증 리다이렉트 시 `state.from` 원래 경로 보존 후 안전 복귀)
 
 ### 1.3 MVP 제외 범위 (v2 이후)
-- 8시간 주기 펀딩비 실제 잔고 정산 *(티커바 표시만 v1 포함)*
+- 서버 오프라인 기간 미정산 펀딩비 소급 정산(Backfill)
 - 호가창 잔량 기반 부분 체결 · 슬리피지 시뮬레이션
 - 양방향(Hedge) 포지션 모드
 - 실거래 API 키 연동, 소셜 로그인, 이메일 SMTP 인증
@@ -127,6 +128,8 @@ crypto-futures-sim/
 │   │       │   ├── mappers.ts       # DB <-> DTO 매퍼 및 단조 타임스탬프 헬퍼
 │   │       │   ├── account-queries.ts # 계좌 스냅샷·포트폴리오·SQL 집계 리더보드
 │   │       │   ├── fill-executor.ts # 진입/추가/부분청산/전량청산/반전·TP/SL 동기화
+│   │       │   ├── funding-settlement.ts # 펀딩비 정산·가용잔고 우선/격리증거금 폴백 차감·청산 연동
+│   │       │   ├── funding-monitor.ts # 8시간 정시 펀딩 롤오버/스케줄 감시 및 수동 트리거
 │   │       │   ├── liquidation-settlement.ts # 격리/교차 2패스 강제청산 정산 및 클램프 정렬
 │   │       │   ├── trading-engine.ts# 주문 검증·체결·포지션·청산 트랜잭션 엔진
 │   │       │   └── liquidation-monitor.ts # 틱 기반 지정가·TP/SL·강제청산 감시 루프
@@ -175,7 +178,7 @@ crypto-futures-sim/
 │           │   ├── chart/           # FuturesChart, CandleLegendBar, candle-legend.ts, price-lines.ts
 │           │   ├── orderbook/       # OrderBook, RecentTrades
 │           │   ├── order/           # OrderForm, LeverageModal
-│           │   ├── positions/       # PositionsTable, OpenOrdersTable, OrderHistoryTable, TradeHistoryTable, TpSlModal
+│           │   ├── positions/       # PositionsTable, OpenOrdersTable, OrderHistoryTable, TradeHistoryTable, FundingHistoryTable, TpSlModal
 │           │   └── common/          # ToastContainer, ConfirmModal, ProtectedRoute
 │           ├── pages/
 │           │   ├── TradePage.tsx
@@ -312,6 +315,17 @@ crypto-futures-sim/
      - 시장가·즉시체결 지정가 주문(`isMarketable`), 포지션 TP/SL 수정(`PATCH /api/positions/:symbol/tpsl`), 클라이언트 폼·`TpSlModal` 검증 모두 **`roundPrice(symbol, markPrice)`**를 동일 기준가로 사용하며, 일반 대기 지정가 주문은 주문 `price`를 기준가로 사용함.
      - `reduceOnly` 주문 또는 기존 반대 방향 포지션을 축소·청산(`!reduceOnly && quantity <= existingPos.quantity + 1e-9`)하는 주문에 `takeProfitPrice`/`stopLossPrice`를 포함하면 **`400 INVALID_ORDER`**로 거부됨(포지션 반전 주문 `quantity > existingPos.quantity + 1e-9`만 신규 반대 방향 포지션용 TP/SL 설정 허용).
    - 트리거 실행 시 시장가 전량 청산(Taker 수수료) 및 형제 TP/SL 자동 취소.
+8. **펀딩비(Funding Fee) 정산 규칙 (바이낸스 표준)**
+   - 계산 공식: `fundingFee = roundUsdt(-sideSign * (roundPrice(symbol, markPrice) * quantity) * fundingRate)` (`LONG = +1`, `SHORT = -1`). `fundingRate > 0`이면 `LONG` 지불(`-`)·`SHORT` 수취(`+`), `fundingRate < 0`이면 `LONG` 수취(`+`)·`SHORT` 지불(`-`). `fundingFee === 0`이면 정산·원장 기록 생략.
+   - 정산 주기 및 펀딩비율 스냅샷: 바이낸스 8시간 정시(UTC `00:00`/`08:00`/`16:00`)에 `isLiquidationMonitoringActive() === true`일 때만 실시간 자동 정산하며(`auto` 폴백 및 `live` 연결 끊김 시 일시 중지, 오프라인 미정산 주기 소급 생략), `nextFundingTime` 롤오버 직전 틱의 확정 직전 `fundingRate`를 사용함.
+   - 대상 포지션 및 중복 방지: `openedAt <= fundingTime`인 오픈 포지션만 대상이며, `FundingPayment(userId, symbol, fundingTime)` 유니크 제약으로 이중 정산을 원천 차단함.
+   - 다중 포지션 처리 순서: 수취(`+`) 포지션 → 교차(`CROSS`) 지불 → 격리(`ISOLATED`) 지불 순으로 처리함.
+   - 잔고·증거금 반영(`allocateFundingPayment`):
+     - **수취(`+`)**: 격리·교차 구분 없이 `walletBalance`에 전액 적립(`isolatedMargin` 유지).
+     - **교차(`CROSS`) 지불(`-`)**: `walletBalance`에서 차감하되 타 격리 포지션 증거금 합계(`otherIsolatedUsed`) 하한으로 클램프(`walletBalanceAfter = max(otherIsolatedUsed, walletBalance - cost)`).
+     - **격리(`ISOLATED`) 지불(`-`)**: `usableAvailable = max(0, min(availableBalance, walletBalance - otherIsolatedUsed - isolatedMargin))`에서 우선 차감하고, 부족분만 해당 포지션의 `isolatedMargin`(0 하한)과 `walletBalance`에서 동시 차감해 타 포지션 증거금 침해를 차단함.
+   - 청산 연동: 펀딩비 정산 직후 동일 `UserLock` 안에서 `settleUserLiquidations`를 즉시 실행해 격리 증거금 부족 또는 교차 자산 감소로 유지증거금 미달 시 즉시 강제청산함.
+   - 회계 집계: `realizedPnl`은 기존 수수료(`totalFees`)와 동일하게 순수 매매 손익만 유지하고, `PortfolioStatsDto.totalFundingFee`로 현재 라운드(`createdAt > lastResetAt`) 누적 펀딩비를 별도 집계함(`walletBalance`·`totalEquity`·`ROI%`·`equityCurve`·리더보드 `ROI%`에는 자동 반영).
 
 ---
 
@@ -344,6 +358,7 @@ model User {
   orders         Order[]
   trades         Trade[]
   ledgerEntries  LedgerEntry[]
+  fundingPayments FundingPayment[]
 }
 
 model UserSymbolPreference {
@@ -433,7 +448,7 @@ model Trade {
 model LedgerEntry {
   id           String   @id @default(cuid())
   userId       String
-  type         String   // INITIAL_SEED | REALIZED_PNL | FEE | LIQUIDATION | RESET
+  type         String   // INITIAL_SEED | REALIZED_PNL | FEE | FUNDING_FEE | LIQUIDATION | RESET
   amount       Float
   balanceAfter Float
   symbol       String?
@@ -443,6 +458,27 @@ model LedgerEntry {
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model FundingPayment {
+  id                  String   @id @default(cuid())
+  userId              String
+  symbol              String
+  positionSide        String   // LONG | SHORT
+  marginMode          String   // ISOLATED | CROSS
+  quantity            Float
+  markPrice           Float
+  fundingRate         Float
+  amount              Float
+  isolatedMarginDelta Float    @default(0)
+  fundingTime         DateTime
+  createdAt           DateTime @default(now())
+
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, symbol, fundingTime])
+  @@index([userId, createdAt])
+  @@index([fundingTime])
 }
 ```
 
@@ -497,6 +533,7 @@ export interface ApiErrorResponse {
 | **Account** | `POST /api/account/reset` | O | - | `200 { account, resetCount }` | `401` |
 | **Account** | `GET /api/account/portfolio` | O | - | `200 { portfolio: PortfolioStatsDto }` | `401` |
 | **Account** | `GET /api/account/ledger` | O | `?limit=100` | `200 { entries: LedgerEntryDto[] }` *(`lastResetAt` 필터 미적용 — 전체 원장 유지)* | `401` |
+| **Account** | `GET /api/account/funding` | O | `?symbol?&limit=100` | `200 { payments: FundingPaymentDto[] }` *(`lastResetAt` 이후 펀딩비 정산 내역만 반환)* | `400`, `401` |
 | **Orders** | `POST /api/orders` | O | `CreateOrderRequest` | `201 { order, position, trade?, account }` | `400 INSUFFICIENT_MARGIN / INVALID_ORDER / INVALID_TPSL`, `503 MARKET_UNAVAILABLE` |
 | **Orders** | `GET /api/orders` | O | `?status=OPEN\|HISTORY&symbol?&limit=50` | `200 { orders: OrderDto[] }` *(`lastResetAt` 이후 주문만 반환)* | `400`, `401` |
 | **Orders** | `DELETE /api/orders/:id` | O | - | `200 { order, account }` | `404`, `400` |
@@ -508,7 +545,7 @@ export interface ApiErrorResponse {
 | **Ranking** | `GET /api/leaderboard` | 선택 | `?sortBy=roi\|realizedPnl\|winRate&limit=50` | `200 { updatedAt, entries: LeaderboardEntryDto[], myRank: LeaderboardEntryDto \| null }` | `400` |
 
 - **리더보드 집계 최적화 (`queryLeaderboard`)**: 전체 유저의 체결 이력을 JS 메모리에 적재하지 않고 `prisma.$queryRaw` SQL 집계(`u."lastResetAt" IS NULL OR t."createdAt" > u."lastResetAt"`)로 유저별 실현손익(`realizedPnl`)·총 거래수·종료 거래수·승률을 DB에서 산출한 뒤, 오픈 포지션과 현재 마크가만으로 `uPnL`·`totalEquity`·`roiPercent`를 계산합니다.
-- **Dev/E2E 테스트 제어 라우트 (`routes/test-controls.ts`)**: `ENABLE_TEST_CONTROLS=true && MARKET_MODE=mock && NODE_ENV !== 'production'` 조건을 모두 만족할 때만 `POST /api/test/price` 및 `POST /api/test/reset-prices`가 등록됩니다.
+- **Dev/E2E 테스트 제어 라우트 (`routes/test-controls.ts`)**: `ENABLE_TEST_CONTROLS=true && MARKET_MODE=mock && NODE_ENV !== 'production'` 조건을 모두 만족할 때만 `POST /api/test/price`, `POST /api/test/reset-prices`, `POST /api/test/funding-rate`, `POST /api/test/funding`이 등록됩니다.
 
 ### 5.3 WebSocket (`/ws`) 메시지 계약
 * 연결 시 `HttpOnly` JWT 쿠키를 자동 검증합니다. 미인증 연결도 퍼블릭 시세 스트림은 정상 수신하며, 인증된 연결은 개인 계좌·체결·청산 이벤트를 추가 수신합니다.
@@ -525,7 +562,7 @@ export interface ApiErrorResponse {
   | { type: 'AGG_TRADE'; trade: MarketTradeDto }
   | { type: 'KLINE_UPDATE'; symbol: SymbolCode; interval: KlineInterval; candle: CandleDto }
   | { type: 'ACCOUNT_UPDATE'; account: AccountSummaryDto; positions: EnrichedPositionDto[]; openOrders: OrderDto[] }
-  | { type: 'USER_EVENT'; eventType: 'ORDER_FILLED' | 'TPSL_TRIGGERED' | 'LIQUIDATION'; title: string; message: string; symbol: SymbolCode; pnl?: number; ts: number }
+  | { type: 'USER_EVENT'; eventType: 'ORDER_FILLED' | 'TPSL_TRIGGERED' | 'LIQUIDATION' | 'FUNDING_SETTLED'; title: string; message: string; symbol: SymbolCode; pnl?: number; ts: number }
   | { type: 'PONG'; ts: number }
   ```
 

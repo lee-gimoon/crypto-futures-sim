@@ -333,6 +333,26 @@ export class MockMarketFeed
     this.applyPriceUpdate(symbol, price, { emitTrade: true, emitEvents: true });
   }
 
+  setFundingRate(symbol: SymbolCode, fundingRate: number): void {
+    if (typeof fundingRate !== 'number' || !Number.isFinite(fundingRate)) {
+      throw new Error(`Invalid fundingRate for ${symbol}: ${String(fundingRate)}`);
+    }
+    const prev = this.cache.tickers[symbol];
+    const updated: MarketTickerDto = {
+      ...prev,
+      fundingRate: fundingRate === 0 ? 0 : fundingRate,
+      ts: Date.now(),
+    };
+    this.cache.tickers[symbol] = updated;
+    this.emit('ticker', updated);
+  }
+
+  resetFundingRates(defaultRate = 0.0001): void {
+    for (const symbol of SYMBOLS) {
+      this.setFundingRate(symbol, defaultRate);
+    }
+  }
+
   private startTimer(): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
@@ -381,6 +401,7 @@ export class MockMarketFeed
       spec.stepSize * (2 + (this.tradeSeq % 9) * 2),
     );
 
+    const nextFundingTime = getNextFundingTimeMs(nowMs);
     const nextTicker: MarketTickerDto = {
       ...prevTicker,
       lastPrice: normalized,
@@ -395,7 +416,7 @@ export class MockMarketFeed
         prevTicker.quoteVolume24h + tradeQty * normalized,
         2,
       ),
-      nextFundingTime: getNextFundingTimeMs(nowMs),
+      nextFundingTime,
       ts: nowMs,
     };
     this.cache.tickers[symbol] = nextTicker;
@@ -457,6 +478,18 @@ export class MockMarketFeed
     }
 
     if (opts.emitEvents) {
+      if (
+        prevTicker.nextFundingTime > 0 &&
+        nextFundingTime > prevTicker.nextFundingTime &&
+        Math.abs(nowMs - prevTicker.nextFundingTime) <= 60_000
+      ) {
+        this.emit('funding', {
+          symbol,
+          fundingTime: prevTicker.nextFundingTime,
+          fundingRate: prevTicker.fundingRate,
+          markPrice: normalized,
+        });
+      }
       this.emit('tick', {
         symbol,
         markPrice: normalized,

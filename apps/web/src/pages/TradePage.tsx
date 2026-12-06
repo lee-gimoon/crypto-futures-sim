@@ -6,6 +6,7 @@ import { MarketTickerBar } from '../components/layout/MarketTickerBar';
 import { OrderForm } from '../components/order/OrderForm';
 import { OrderBook } from '../components/orderbook/OrderBook';
 import { RecentTrades } from '../components/orderbook/RecentTrades';
+import { FundingHistoryTable } from '../components/positions/FundingHistoryTable';
 import { OpenOrdersTable } from '../components/positions/OpenOrdersTable';
 import { OrderHistoryTable } from '../components/positions/OrderHistoryTable';
 import { PositionsTable } from '../components/positions/PositionsTable';
@@ -14,7 +15,12 @@ import { useAuthStore } from '../stores/auth-store';
 import { useMarketStore } from '../stores/market-store';
 import { useTradingStore } from '../stores/trading-store';
 
-type BottomTab = 'POSITIONS' | 'OPEN_ORDERS' | 'ORDER_HISTORY' | 'TRADE_HISTORY';
+type BottomTab =
+  | 'POSITIONS'
+  | 'OPEN_ORDERS'
+  | 'ORDER_HISTORY'
+  | 'TRADE_HISTORY'
+  | 'FUNDING_HISTORY';
 type BookTab = 'ORDERBOOK' | 'RECENT_TRADES';
 
 export function TradePage() {
@@ -29,6 +35,7 @@ export function TradePage() {
   const openOrdersCount = useTradingStore((s) => s.openOrders.length);
   const fetchOrderHistory = useTradingStore((s) => s.fetchOrderHistory);
   const fetchTrades = useTradingStore((s) => s.fetchTrades);
+  const fetchFundingPayments = useTradingStore((s) => s.fetchFundingPayments);
 
   const [bookTab, setBookTab] = useState<BookTab>('ORDERBOOK');
   const [bottomTab, setBottomTab] = useState<BottomTab>('POSITIONS');
@@ -47,6 +54,8 @@ export function TradePage() {
       void fetchOrderHistory().catch(() => {});
     } else if (tab === 'TRADE_HISTORY') {
       void fetchTrades().catch(() => {});
+    } else if (tab === 'FUNDING_HISTORY') {
+      void fetchFundingPayments().catch(() => {});
     }
   };
 
@@ -148,6 +157,18 @@ export function TradePage() {
           >
             체결 내역 (Trade History)
           </button>
+          <button
+            type="button"
+            data-testid="tab-funding-history"
+            onClick={() => handleBottomTabChange('FUNDING_HISTORY')}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              bottomTab === 'FUNDING_HISTORY'
+                ? 'bg-[#1E2329] text-[#F0B90B]'
+                : 'text-[#848E9C] hover:text-[#EAECEF]'
+            }`}
+          >
+            펀딩 내역 (Funding History)
+          </button>
         </div>
 
         <div className="min-h-[180px]">
@@ -155,6 +176,7 @@ export function TradePage() {
           {bottomTab === 'OPEN_ORDERS' && <OpenOrdersTable />}
           {bottomTab === 'ORDER_HISTORY' && <OrderHistoryTable />}
           {bottomTab === 'TRADE_HISTORY' && <TradeHistoryTable />}
+          {bottomTab === 'FUNDING_HISTORY' && <FundingHistoryTable />}
         </div>
       </section>
     </div>

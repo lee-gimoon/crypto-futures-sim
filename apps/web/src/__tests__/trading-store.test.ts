@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AccountSummaryDto,
   EnrichedPositionDto,
+  FundingPaymentDto,
   MarketTickerDto,
   OrderDto,
   TradeDto,
@@ -122,6 +123,25 @@ function makeTrade(overrides: Partial<TradeDto> = {}): TradeDto {
     feeRole: 'TAKER',
     realizedPnl: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeFundingPayment(
+  overrides: Partial<FundingPaymentDto> = {},
+): FundingPaymentDto {
+  return {
+    id: 'fnd-1',
+    symbol: 'BTCUSDT',
+    positionSide: 'LONG',
+    marginMode: 'ISOLATED',
+    quantity: 0.1,
+    markPrice: 95_000,
+    fundingRate: 0.0001,
+    amount: -0.95,
+    isolatedMarginDelta: 0,
+    fundingTime: '2026-01-01T08:00:00.000Z',
+    createdAt: '2026-01-01T08:00:00.000Z',
     ...overrides,
   };
 }
@@ -294,6 +314,9 @@ describe('trading-store (Node environment)', () => {
       const listTradesSpy = vi
         .spyOn(apiClient, 'listTrades')
         .mockResolvedValue({ trades: [trade] });
+      const listFundingSpy = vi
+        .spyOn(apiClient, 'listFundingPayments')
+        .mockResolvedValue({ payments: [] });
 
       await useTradingStore.getState().handleUserEvent({
         type: 'USER_EVENT',
@@ -306,6 +329,7 @@ describe('trading-store (Node environment)', () => {
 
       expect(listOrdersSpy).toHaveBeenCalledWith({ status: 'HISTORY', limit: 50 });
       expect(listTradesSpy).toHaveBeenCalledWith({ limit: 100 });
+      expect(listFundingSpy).toHaveBeenCalledWith({ limit: 100 });
 
       const state = useTradingStore.getState();
       expect(state.toasts).toHaveLength(1);
@@ -317,6 +341,7 @@ describe('trading-store (Node environment)', () => {
     it('maps TPSL_TRIGGERED / LIQUIDATION severity, caps at 5 toasts, and survives API failure', async () => {
       vi.spyOn(apiClient, 'listOrders').mockRejectedValue(new Error('network down'));
       vi.spyOn(apiClient, 'listTrades').mockResolvedValue({ trades: [] });
+      vi.spyOn(apiClient, 'listFundingPayments').mockResolvedValue({ payments: [] });
 
       await useTradingStore.getState().handleUserEvent({
         type: 'USER_EVENT',
@@ -359,6 +384,44 @@ describe('trading-store (Node environment)', () => {
       const firstId = state.toasts[0]!.id;
       useTradingStore.getState().dismissToast(firstId);
       expect(useTradingStore.getState().toasts).toHaveLength(4);
+    });
+
+    it('maps FUNDING_SETTLED severity & pnlLabel and syncs fundingPayments', async () => {
+      const payment = makeFundingPayment({ amount: 1.5 });
+      vi.spyOn(apiClient, 'listOrders').mockResolvedValue({ orders: [] });
+      vi.spyOn(apiClient, 'listTrades').mockResolvedValue({ trades: [] });
+      vi.spyOn(apiClient, 'listFundingPayments').mockResolvedValue({
+        payments: [payment],
+      });
+
+      await useTradingStore.getState().handleUserEvent({
+        type: 'USER_EVENT',
+        eventType: 'FUNDING_SETTLED',
+        title: '펀딩비 수취 완료',
+        message: 'BTCUSDT SHORT +1.5000 USDT',
+        symbol: 'BTCUSDT',
+        pnl: 1.5,
+        ts: 10,
+      });
+      await useTradingStore.getState().handleUserEvent({
+        type: 'USER_EVENT',
+        eventType: 'FUNDING_SETTLED',
+        title: '펀딩비 정산 완료',
+        message: 'BTCUSDT LONG -0.9500 USDT',
+        symbol: 'BTCUSDT',
+        pnl: -0.95,
+        ts: 11,
+      });
+
+      const state = useTradingStore.getState();
+      expect(state.toasts[0]?.severity).toBe('success');
+      expect(state.toasts[0]?.pnlLabel).toBe('펀딩비 (Funding)');
+      expect(state.toasts[1]?.severity).toBe('info');
+      expect(state.toasts[1]?.pnlLabel).toBe('펀딩비 (Funding)');
+      expect(state.fundingPayments).toEqual([payment]);
+
+      await useTradingStore.getState().fetchFundingPayments('BTCUSDT');
+      expect(useTradingStore.getState().fundingPayments).toEqual([payment]);
     });
   });
 
@@ -555,10 +618,12 @@ describe('trading-store (Node environment)', () => {
       vi.spyOn(apiClient, 'listPositions').mockResolvedValue({ positions: [] });
       vi.spyOn(apiClient, 'listOrders').mockResolvedValue({ orders: [] });
       vi.spyOn(apiClient, 'listTrades').mockResolvedValue({ trades: [] });
+      vi.spyOn(apiClient, 'listFundingPayments').mockResolvedValue({ payments: [] });
 
       await useTradingStore.getState().fetchTradingData();
       expect(useTradingStore.getState().orderHistory).toEqual([]);
       expect(useTradingStore.getState().trades).toEqual([]);
+      expect(useTradingStore.getState().fundingPayments).toEqual([]);
 
       // Subsequent post-reset fetches and USER_EVENT replace lists strictly from server payloads
       vi.spyOn(apiClient, 'listOrders').mockResolvedValue({ orders: [postResetOrder] });

@@ -89,6 +89,11 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
         this.emit('kline', payload);
       }
     });
+    feed.on('funding', (payload) => {
+      if (this.activeFeed === feed) {
+        this.emit('funding', payload);
+      }
+    });
   }
 
   private ensureMockFeed(): MockMarketFeed {
@@ -385,5 +390,19 @@ export class MarketHub extends TypedEventEmitter<MarketHubEventMap> {
       throw new Error('setPrice is only available when MockMarketFeed is active');
     }
     this.mockFeed.setPrice(symbol, price);
+  }
+
+  setFundingRate(symbol: SymbolCode, fundingRate: number): void {
+    if (!this.mockFeed || this.activeFeed !== this.mockFeed) {
+      throw new Error('setFundingRate is only available when MockMarketFeed is active');
+    }
+    this.mockFeed.setFundingRate(symbol, fundingRate);
+  }
+
+  resetFundingRates(defaultRate = 0.0001): void {
+    if (!this.mockFeed || this.activeFeed !== this.mockFeed) {
+      throw new Error('resetFundingRates is only available when MockMarketFeed is active');
+    }
+    this.mockFeed.resetFundingRates(defaultRate);
   }
 }

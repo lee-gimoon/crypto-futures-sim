@@ -226,4 +226,36 @@ describe('PositionsTable component', () => {
     });
     expect(screen.queryByTestId('tpsl-modal')).not.toBeInTheDocument();
   });
+
+  it('renders live estimated funding fee matching side and funding rate sign', () => {
+    const longPos = makePosition({
+      symbol: 'BTCUSDT',
+      side: 'LONG',
+      quantity: 0.1,
+      markPrice: 96_000,
+    });
+    useMarketStore.setState({
+      tickers: {
+        BTCUSDT: { ...makeTicker('BTCUSDT', 96_000), fundingRate: 0.001 },
+      },
+    });
+    useTradingStore.setState({ positions: [longPos], account: BASE_ACCOUNT });
+
+    render(<PositionsTable />);
+    // LONG pays positive funding rate: -(96,000 * 0.1 * 0.001) = -9.6000 USDT
+    const cell = screen.getByTestId('position-est-funding-BTCUSDT');
+    expect(cell).toHaveTextContent('-9.6000 USDT');
+    expect(cell).toHaveTextContent('+0.1000%');
+
+    // Flip rate negative -> LONG receives +4.8000 USDT
+    act(() => {
+      useMarketStore.setState({
+        tickers: {
+          BTCUSDT: { ...makeTicker('BTCUSDT', 96_000), fundingRate: -0.0005 },
+        },
+      });
+    });
+    expect(cell).toHaveTextContent('+4.8000 USDT');
+    expect(cell).toHaveTextContent('-0.0500%');
+  });
 });

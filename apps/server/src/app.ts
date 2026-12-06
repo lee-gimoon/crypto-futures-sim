@@ -13,6 +13,7 @@ import {
 import { registerAuthRoutes } from './auth/routes.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { getPrisma } from './db/prisma.js';
+import { FundingMonitor } from './engine/funding-monitor.js';
 import { LiquidationMonitor } from './engine/liquidation-monitor.js';
 import { TradingEngine } from './engine/trading-engine.js';
 import { UserLock } from './engine/user-lock.js';
@@ -40,6 +41,7 @@ export interface ServerServices {
   userLock: UserLock;
   tradingEngine: TradingEngine;
   liquidationMonitor: LiquidationMonitor;
+  fundingMonitor: FundingMonitor;
   wsServer: WsServer;
 }
 
@@ -202,10 +204,16 @@ export async function buildApp(
     marketHub,
     userLock,
   });
+  const fundingMonitor = new FundingMonitor({
+    prisma,
+    marketHub,
+    userLock,
+  });
   const wsServer = new WsServer(app, marketHub, tradingEngine);
 
   tradingEngine.setNotifier(wsServer);
   liquidationMonitor.setNotifier(wsServer);
+  fundingMonitor.setNotifier(wsServer);
 
   app.decorate('services', {
     prisma,
@@ -213,6 +221,7 @@ export async function buildApp(
     userLock,
     tradingEngine,
     liquidationMonitor,
+    fundingMonitor,
     wsServer,
   });
 
@@ -239,20 +248,29 @@ export async function buildApp(
     config.MARKET_MODE === 'mock' &&
     config.NODE_ENV !== 'production'
   ) {
-    registerTestControlRoutes(app, { marketHub, liquidationMonitor });
+    registerTestControlRoutes(app, {
+      marketHub,
+      liquidationMonitor,
+      fundingMonitor,
+    });
   }
 
   wsServer.register();
 
   liquidationMonitor.start();
+  fundingMonitor.start();
 
   app.addHook('onClose', async () => {
+    fundingMonitor.stop();
     liquidationMonitor.stop();
     wsServer.stop();
     if (ownsMarketHub) {
       await marketHub.stop();
     }
-    await liquidationMonitor.waitForPending();
+    await Promise.all([
+      liquidationMonitor.waitForPending(),
+      fundingMonitor.waitForPending(),
+    ]);
     if (ownsPrisma) {
       await prisma.$disconnect();
     }

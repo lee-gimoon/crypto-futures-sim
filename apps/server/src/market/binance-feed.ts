@@ -706,6 +706,8 @@ export class BinanceFeed
       if (markPrice === null) return;
 
       const ticker = this.cache.tickers[symbol];
+      const prevNextFundingTime = ticker.nextFundingTime;
+      const prevFundingRate = ticker.fundingRate;
       const indexPrice = toPositiveNumber(data.P, ticker.indexPrice);
       const fundingRate = toFiniteNumber(data.r, ticker.fundingRate);
       const nextFundingTime = toPositiveNumber(data.T, ticker.nextFundingTime);
@@ -720,6 +722,19 @@ export class BinanceFeed
         ts,
       };
       this.cache.tickers[symbol] = updated;
+      if (
+        this.bootstrapped &&
+        prevNextFundingTime > 0 &&
+        nextFundingTime > prevNextFundingTime &&
+        Math.abs(ts - prevNextFundingTime) <= 60_000
+      ) {
+        this.emit('funding', {
+          symbol,
+          fundingTime: prevNextFundingTime,
+          fundingRate: prevFundingRate,
+          markPrice,
+        });
+      }
       this.emit('tick', {
         symbol,
         markPrice,

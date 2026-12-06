@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   EquityPointDto,
+  FundingPaymentDto,
   LedgerEntryDto,
   PortfolioStatsDto,
   TradeDto,
@@ -14,6 +15,7 @@ import {
 } from 'lightweight-charts';
 import { RefreshCw } from 'lucide-react';
 import { ConfirmModal } from '../components/common/ConfirmModal';
+import { FundingHistoryTable } from '../components/positions/FundingHistoryTable';
 import { TradeHistoryTable } from '../components/positions/TradeHistoryTable';
 import { ApiError, apiClient } from '../lib/api-client';
 import {
@@ -130,8 +132,9 @@ export function PortfolioPage() {
 
   const [portfolio, setPortfolio] = useState<PortfolioStatsDto | null>(null);
   const [trades, setTrades] = useState<TradeDto[]>([]);
+  const [fundingPayments, setFundingPayments] = useState<FundingPaymentDto[]>([]);
   const [ledger, setLedger] = useState<LedgerEntryDto[]>([]);
-  const [activeTab, setActiveTab] = useState<'TRADES' | 'LEDGER'>('TRADES');
+  const [activeTab, setActiveTab] = useState<'TRADES' | 'FUNDING' | 'LEDGER'>('TRADES');
   const [isLoading, setIsLoading] = useState(true);
   const [resetOpen, setResetOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -139,13 +142,15 @@ export function PortfolioPage() {
   const loadPortfolioData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [portRes, tradesRes, ledgerRes] = await Promise.all([
+      const [portRes, tradesRes, fundingRes, ledgerRes] = await Promise.all([
         apiClient.getPortfolio(),
         apiClient.listTrades({ limit: 100 }),
+        apiClient.listFundingPayments({ limit: 100 }),
         apiClient.getLedger({ limit: 100 }),
       ]);
       setPortfolio(portRes.portfolio);
       setTrades(tradesRes.trades);
+      setFundingPayments(fundingRes.payments);
       setLedger(ledgerRes.entries);
     } catch (err) {
       addToast({
@@ -252,7 +257,13 @@ export function PortfolioPage() {
               {formatPnl(portfolio.totalRealizedPnl)} USDT
             </div>
             <div className="mt-0.5 text-xs text-[#848E9C] tabular-nums">
-              누적 수수료: {formatUsdt(portfolio.totalFees, 2)} USDT
+              수수료: {formatUsdt(portfolio.totalFees, 2)} · 펀딩비:{' '}
+              <span
+                data-testid="portfolio-total-funding"
+                className={`font-medium ${getPnlColorClass(portfolio.totalFundingFee, 4)}`}
+              >
+                {formatPnl(portfolio.totalFundingFee, 4)} USDT
+              </span>
             </div>
           </div>
 
@@ -289,6 +300,7 @@ export function PortfolioPage() {
         <div className="flex items-center gap-1 border-b border-[#2B3139] px-3 py-2">
           <button
             type="button"
+            data-testid="portfolio-tab-trades"
             onClick={() => setActiveTab('TRADES')}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
               activeTab === 'TRADES'
@@ -300,6 +312,19 @@ export function PortfolioPage() {
           </button>
           <button
             type="button"
+            data-testid="portfolio-tab-funding"
+            onClick={() => setActiveTab('FUNDING')}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'FUNDING'
+                ? 'bg-[#1E2329] text-[#F0B90B]'
+                : 'text-[#848E9C] hover:text-[#EAECEF]'
+            }`}
+          >
+            펀딩 내역 (Funding History)
+          </button>
+          <button
+            type="button"
+            data-testid="portfolio-tab-ledger"
             onClick={() => setActiveTab('LEDGER')}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
               activeTab === 'LEDGER'
@@ -313,6 +338,8 @@ export function PortfolioPage() {
 
         {activeTab === 'TRADES' ? (
           <TradeHistoryTable trades={trades} />
+        ) : activeTab === 'FUNDING' ? (
+          <FundingHistoryTable payments={fundingPayments} />
         ) : ledger.length === 0 ? (
           <div className="py-10 text-center text-xs text-[#848E9C]">
             원장 기록이 없습니다.

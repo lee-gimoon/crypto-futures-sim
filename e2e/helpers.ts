@@ -190,6 +190,36 @@ export async function resetMockPrices(page: Page): Promise<void> {
   expect(res.ok(), `POST /api/test/reset-prices failed with ${res.status()}`).toBeTruthy();
 }
 
+export async function setMockFundingRate(
+  page: Page,
+  symbol: E2ESymbol,
+  fundingRate: number,
+): Promise<void> {
+  const res = await page.request.post('/api/test/funding-rate', {
+    data: { symbol, fundingRate },
+  });
+  expect(
+    res.ok(),
+    `POST /api/test/funding-rate (${symbol}=${fundingRate}) failed with ${res.status()}`,
+  ).toBeTruthy();
+}
+
+export async function triggerMockFunding(
+  page: Page,
+  options: {
+    symbol?: E2ESymbol;
+    fundingRate?: number;
+    markPrice?: number;
+    fundingTime?: number;
+  } = {},
+): Promise<{ settledCount: number; liquidatedCount: number }> {
+  const res = await page.request.post('/api/test/funding', {
+    data: options,
+  });
+  expect(res.ok(), `POST /api/test/funding failed with ${res.status()}`).toBeTruthy();
+  return (await res.json()) as { settledCount: number; liquidatedCount: number };
+}
+
 export interface AllowedHttpError {
   method?: string;
   urlIncludes: string;

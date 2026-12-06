@@ -13,14 +13,24 @@ export type OrderStatus =
   | 'REJECTED';
 export type TradeAction = 'OPEN' | 'ADD' | 'PARTIAL_CLOSE' | 'CLOSE' | 'LIQUIDATION';
 export type FeeRole = 'MAKER' | 'TAKER' | 'LIQUIDATION';
-export type LedgerType = 'INITIAL_SEED' | 'REALIZED_PNL' | 'FEE' | 'LIQUIDATION' | 'RESET';
+export type LedgerType =
+  | 'INITIAL_SEED'
+  | 'REALIZED_PNL'
+  | 'FEE'
+  | 'FUNDING_FEE'
+  | 'LIQUIDATION'
+  | 'RESET';
 export type FeedSource =
   | 'BINANCE_LIVE'
   | 'SIMULATED_FALLBACK'
   | 'CONNECTING'
   | 'DISCONNECTED';
 export type LeaderboardSortBy = 'roi' | 'realizedPnl' | 'winRate';
-export type UserEventType = 'ORDER_FILLED' | 'TPSL_TRIGGERED' | 'LIQUIDATION';
+export type UserEventType =
+  | 'ORDER_FILLED'
+  | 'TPSL_TRIGGERED'
+  | 'LIQUIDATION'
+  | 'FUNDING_SETTLED';
 
 export type ApiErrorCode =
   | 'VALIDATION_ERROR'
@@ -196,6 +206,20 @@ export interface LedgerEntryDto {
   createdAt: string;
 }
 
+export interface FundingPaymentDto {
+  id: string;
+  symbol: SymbolCode;
+  positionSide: PositionSide;
+  marginMode: MarginMode;
+  quantity: number;
+  markPrice: number;
+  fundingRate: number;
+  amount: number;
+  isolatedMarginDelta: number;
+  fundingTime: string;
+  createdAt: string;
+}
+
 export interface EquityPointDto {
   time: string;
   balance: number;
@@ -212,6 +236,7 @@ export interface PortfolioStatsDto {
   profitFactor: number | null;
   totalRealizedPnl: number;
   totalFees: number;
+  totalFundingFee: number;
   bestTradePnl: number;
   worstTradePnl: number;
   maxDrawdownPercent: number;
@@ -304,6 +329,10 @@ export interface PortfolioResponse {
 
 export interface LedgerResponse {
   entries: LedgerEntryDto[];
+}
+
+export interface ListFundingPaymentsResponse {
+  payments: FundingPaymentDto[];
 }
 
 export interface CreateOrderRequest {

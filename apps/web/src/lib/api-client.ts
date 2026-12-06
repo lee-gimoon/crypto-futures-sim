@@ -14,6 +14,7 @@ import type {
   LeaderboardResponse,
   LeaderboardSortBy,
   LedgerResponse,
+  ListFundingPaymentsResponse,
   ListOrdersResponse,
   ListPositionsResponse,
   ListTradesResponse,
@@ -222,6 +223,18 @@ export const apiClient = {
   getLedger(params?: { limit?: number }): Promise<LedgerResponse> {
     return request<LedgerResponse>('/api/account/ledger', {
       query: { limit: params?.limit },
+    });
+  },
+
+  listFundingPayments(params?: {
+    symbol?: SymbolCode;
+    limit?: number;
+  }): Promise<ListFundingPaymentsResponse> {
+    return request<ListFundingPaymentsResponse>('/api/account/funding', {
+      query: {
+        symbol: params?.symbol,
+        limit: params?.limit,
+      },
     });
   },
 
