@@ -46,7 +46,7 @@ flowchart LR
     Shared["packages/shared (DTO · Zod · Futures Math)"]
     Server["Fastify Server (REST + /ws)"]
     Hub["MarketHub (In-Memory Cache + Tick Bus)"]
-    Engine["UserLock + TradingEngine + LiquidationMonitor"]
+    Engine["UserLock + TradingEngine + LiquidationMonitor + FundingMonitor"]
     DB[("SQLite (Prisma)")]
     Binance["Binance Futures (REST + Dual WS)"]
 
@@ -55,7 +55,7 @@ flowchart LR
     Server --> Engine
     Server --> Hub
     Engine <-->|"$transaction"| DB
-    Hub -->|"tick event"| Engine
+    Hub -->|"tick / funding event"| Engine
     Binance -->|"markPrice / depth / kline"| Hub
     Shared -.->|"SSOT Types & Math"| Browser
     Shared -.->|"SSOT Types & Math"| Server
@@ -69,7 +69,7 @@ flowchart LR
   2. **모듈 의존성 방향(DAG)**: `packages/shared` ← `apps/server` / `apps/web`의 단방향 구조가 지켜지고, 비즈니스 엔진(`engine/`)이 HTTP 라우트나 UI에 오염되어 있지 않은가?
   3. **신뢰 경계 & Fail-Fast**: [`config.ts`](./apps/server/src/config.ts)가 `JWT_SECRET` 누락이나 플레이스홀더(`replace-with-...`, 예시 비밀키)를 부팅 시점에 즉시 차단하는가?
   4. **테스트 백도어 격리(Kill Switch)**: [`app.ts`](./apps/server/src/app.ts)에서 시세 조작 라우트(`/api/test/*`)가 `ENABLE_TEST_CONTROLS && MARKET_MODE === 'mock' && NODE_ENV !== 'production'` **3중 조건**을 모두 만족할 때만 등록되는가?
-  5. **종료 생명주기(Graceful Shutdown)와 확장 한계**: [`app.ts`](./apps/server/src/app.ts)의 `onClose`가 `liquidationMonitor.stop()` → `wsServer.stop()` → `marketHub.stop()` → `waitForPending()` → `prisma.$disconnect()` 순으로 정리하는지 확인하고, 현재 구조(SQLite + 인메모리 `UserLock`)가 **단일 서버 인스턴스 전제**임을 인지합니다.
+  5. **종료 생명주기(Graceful Shutdown)와 확장 한계**: [`app.ts`](./apps/server/src/app.ts)의 `onClose`가 `fundingMonitor.stop()` → `liquidationMonitor.stop()` → `wsServer.stop()` → `marketHub.stop()` → `Promise.all([liquidationMonitor.waitForPending(), fundingMonitor.waitForPending()])` → `prisma.$disconnect()` 순으로 정리하는지 확인하고, 현재 구조(SQLite + 인메모리 `UserLock`)가 **단일 서버 인스턴스 전제**임을 인지합니다.
 
 ---
 
@@ -85,9 +85,10 @@ flowchart LR
 - **실무 체크포인트**
   1. **DB 레벨 불변식 강제**:
      - `Position`의 `@@unique([userId, symbol])`가 단방향(One-Way) 심볼당 1포지션 규칙을 앱 로직뿐 아니라 DB 제약으로도 강제하는가?
+     - `FundingPayment`의 `@@unique([userId, symbol, fundingTime])`가 8시간 펀딩피 정산 슬롯의 중복 지급·차감을 DB 레벨에서 멱등하게 차단하는가?
      - `User`의 `email`/`nickname` `@unique`와 `Order`의 `@@index([userId, status])`, `@@index([symbol, status])` 인덱스가 틱 감시 루프의 풀 테이블 스캔을 막는가?
   2. **단일 진실 공급원(SSOT) 일관성**:
-     - uPnL, ROE%, 청산가, 마진 비율, 수수료, 틱 라운딩(`roundPrice`, `roundQuantity`, `roundUsdt`) 공식이 [`futures-math.ts`](./packages/shared/src/futures-math.ts) 한 곳에 정의되어 있고, 프론트([`order-form-math.ts`](./apps/web/src/lib/order-form-math.ts))와 백엔드가 중복 구현 없이 이를 공유하는가?
+     - uPnL, ROE%, 청산가, 마진 비율, 수수료, 펀딩피(`calculateFundingFee`, `allocateFundingPayment`), 격리 마진·레버리지 조정(`calculateMaxAddableIsolatedMargin`, `calculateMaxRemovableIsolatedMargin`, `planLeverageAdjustment`), 틱 라운딩(`roundPrice`, `roundQuantity`, `roundUsdt`) 공식이 [`futures-math.ts`](./packages/shared/src/futures-math.ts) 한 곳에 정의되어 있고, 프론트([`order-form-math.ts`](./apps/web/src/lib/order-form-math.ts))와 백엔드가 중복 구현 없이 이를 공유하는가?
   3. **입력 경계 방어**:
      - [`schemas.ts`](./packages/shared/src/schemas.ts)가 `NaN`, `Infinity`, `0` 이하 수량·가격, 허용 범위 밖 레버리지(`1~100`), 미지원 심볼을 라우트 진입 단계에서 차단하는가?
   4. **타입 트레이드오프 인지**:
@@ -105,23 +106,25 @@ AI는 겉보기에 깔끔한 코드를 잘 짜지만, **① 보안/인증, ② �
   - 비밀번호 해싱이 랜덤 16-byte 솔트 + `scrypt` + 타이밍 공격 방지(`timingSafeEqual`)를 사용하는가?
   - 회원가입 동시 요청 유니크 충돌(`P2002`)을 500이 아닌 `409 CONFLICT`로 처리하는가?
   - 쿠키 옵션(`httpOnly: true`, `sameSite: 'lax'`, `secure`)이 의도대로 적용되는가?
-  - 모든 보호 API가 `requireAuth`를 거치고, 주문 취소·TP/SL 수정·포지션 청산 시 반드시 `req.userId` 소유권 검증으로 **타인 리소스 접근(IDOR)**을 차단하는가?
+  - 모든 보호 API가 `requireAuth`를 거치고, 주문 취소·TP/SL 수정·포지션 청산·격리 마진 조정(`PATCH /api/positions/:symbol/margin`)·펀딩피 이력 조회(`GET /api/account/funding`) 시 반드시 `req.userId` 소유권 검증으로 **타인 리소스 접근(IDOR)**을 차단하는가?
   - `/ws` 미인증 연결에는 공개 시세만 전송되고, `ACCOUNT_UPDATE`·`USER_EVENT`는 인증된 `userId` 소켓에만 격리 전송되는가?
 
 #### 축 B · 동시성 & 트랜잭션 원자성 (Concurrency & Atomicity)
-- **대상 파일**: [`apps/server/src/engine/user-lock.ts`](./apps/server/src/engine/user-lock.ts), [`apps/server/src/engine/trading-engine.ts`](./apps/server/src/engine/trading-engine.ts), [`apps/server/src/engine/fill-executor.ts`](./apps/server/src/engine/fill-executor.ts), [`apps/server/src/engine/liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts)
+- **대상 파일**: [`apps/server/src/engine/user-lock.ts`](./apps/server/src/engine/user-lock.ts), [`apps/server/src/engine/trading-engine.ts`](./apps/server/src/engine/trading-engine.ts), [`apps/server/src/engine/fill-executor.ts`](./apps/server/src/engine/fill-executor.ts), [`apps/server/src/engine/liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts), [`apps/server/src/engine/funding-settlement.ts`](./apps/server/src/engine/funding-settlement.ts)
 - **점검 항목**:
   - [`user-lock.ts`](./apps/server/src/engine/user-lock.ts): 내부 콜백이 예외를 던져도 `finally`에서 `release()`와 `tails.delete()`가 항상 실행되어 **영구 데드락이나 Map 누수**가 없는가?
-  - **원자성**: 잔고 변경, 포지션 갱신, 주문 상태 변경, `Trade` 생성, `LedgerEntry` 기록이 **단일 `prisma.$transaction`** 안에서 커밋되는가?
+  - **원자성**: 잔고 변경, 포지션 갱신, 주문 상태 변경, `Trade`·`FundingPayment` 생성, `LedgerEntry` 기록이 **단일 `prisma.$transaction`** 안에서 커밋되는가?
+  - **연쇄 정산 & 라이브 레버리지 원자성**: [`funding-settlement.ts`](./apps/server/src/engine/funding-settlement.ts)가 펀딩피 차감 직후 동일 `UserLock` 안에서 `settleUserLiquidations`를 즉시 연쇄 실행해 파산 상태를 방치하지 않는가? 또 포지션 보유 중 레버리지 변경 시 포지션과 오픈 `LIMIT` 주문의 `lockedMargin`을 단일 트랜잭션으로 재계산하는가?
   - **부수효과(Side-Effect) 분리**: WebSocket 알림(`notifyAccountUpdate` / `notifyUserEvent`)이 DB 트랜잭션 **커밋 성공 이후**에만 발행되는가? *(트랜잭션 내부 발행 시 롤백되어도 가짜 체결 알림이 전송됨)*
-  - **리셋 라운드 격리**: 계좌 리셋(`lastResetAt`) 이후 주문·체결·포트폴리오·리더보드 집계가 `createdAt > lastResetAt` 기준의 현재 라운드만 조회하고, `LedgerEntry`는 전체 감사 이력을 유지하는가?
+  - **리셋 라운드 격리**: 계좌 리셋(`lastResetAt`) 이후 주문·체결·펀딩피 이력(`/api/account/funding`)·포트폴리오(`totalFundingFee` 포함)·리더보드 집계가 `createdAt > lastResetAt` 기준의 현재 라운드만 조회하고, `LedgerEntry`(`FUNDING_FEE` 포함)는 전체 감사 이력을 유지하는가?
 
-#### 축 C · 비동기 틱 루프 & 백프레셔 (Tick Loop & Backpressure)
-- **대상 파일**: [`apps/server/src/engine/liquidation-monitor.ts`](./apps/server/src/engine/liquidation-monitor.ts)
+#### 축 C · 비동기 루프 & 백프레셔 (Tick · Funding Loop & Backpressure)
+- **대상 파일**: [`apps/server/src/engine/liquidation-monitor.ts`](./apps/server/src/engine/liquidation-monitor.ts), [`apps/server/src/engine/funding-monitor.ts`](./apps/server/src/engine/funding-monitor.ts)
 - **점검 항목**:
   - 고빈도 틱 유입 시 `inFlightSymbols` + `pendingRescan` **코얼레싱(Coalescing)**으로 심볼당 1개 평가 루프만 실행하고, 실행 중 새 틱이 오면 1회만 재스캔하도록 백프레셔를 제어하는가?
-  - 피드 폴백(`SIMULATED_FALLBACK`) 또는 `live` 미연결 상태에서 `isLiquidationMonitoringActive()`가 `false`를 반환해 **허위 강제청산을 차단**하는가?
+  - 피드 폴백(`SIMULATED_FALLBACK`) 또는 `live` 미연결 상태에서 `isLiquidationMonitoringActive()`가 `false`를 반환해 **허위 강제청산과 지연 펀딩 정산을 차단**하는가?
   - [`liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts)가 불필요한 쓰기 락을 피하기 위해 **사전 읽기 프리체크(Fast Pre-Check)** 후 청산 대상이 있을 때만 쓰기 트랜잭션을 여는가?
+  - [`funding-monitor.ts`](./apps/server/src/engine/funding-monitor.ts)가 롤오버 이벤트 + 1초 타이머의 이중 트리거를 `settledSlots`와 DB 유니크 제약으로 중복 차단하고, 60초 초과 오프라인 갭에서는 과거 펀딩피를 소급 정산하지 않고 건너뛰는가?
 
 #### 축 D · 외부 I/O & 리소스 누수 (External Feeds & Lifecycle)
 - **대상 파일**: [`apps/server/src/market/binance-feed.ts`](./apps/server/src/market/binance-feed.ts), [`apps/server/src/market/market-hub.ts`](./apps/server/src/market/market-hub.ts), [`apps/server/src/ws/ws-server.ts`](./apps/server/src/ws/ws-server.ts)
@@ -185,12 +188,12 @@ sequenceDiagram
 - **먼저 열어볼 파일**
   - 전체 파이프라인 명세: [`TESTING.md`](./TESTING.md), [`scripts/run-regression.mjs`](./scripts/run-regression.mjs), [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)
   - 정적 가드레일: [`scripts/audit-guardrails.mjs`](./scripts/audit-guardrails.mjs)
-  - 핵심 테스트 샘플: [`futures-math.property.test.ts`](./packages/shared/src/__tests__/futures-math.property.test.ts), [`trading-engine.test.ts`](./apps/server/src/__tests__/trading-engine.test.ts), [`api-integration.test.ts`](./apps/server/src/__tests__/api-integration.test.ts), [`trading-flow.spec.ts`](./e2e/trading-flow.spec.ts)
+  - 핵심 테스트 샘플: [`futures-math.property.test.ts`](./packages/shared/src/__tests__/futures-math.property.test.ts), [`trading-engine.test.ts`](./apps/server/src/__tests__/trading-engine.test.ts), [`funding-settlement.test.ts`](./apps/server/src/__tests__/funding-settlement.test.ts), [`position-management.test.ts`](./apps/server/src/__tests__/position-management.test.ts), [`api-integration.test.ts`](./apps/server/src/__tests__/api-integration.test.ts), [`trading-flow.spec.ts`](./e2e/trading-flow.spec.ts)
 - **AI 테스트 스멜 5대 진단**
   1. **우회·변조 차단**: [`audit-guardrails.mjs`](./scripts/audit-guardrails.mjs)가 `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, 명시적 `any`, `.skip/.only`, PR diff 내 테스트 삭제 및 `expect()` 순감소를 실제로 차단하는가?
   2. **자기 모킹(Testing the Mock)**: 백엔드 통합 테스트가 DB나 엔진을 가짜로 모킹하지 않고 실제 임시 SQLite + Prisma + Fastify `inject`/`injectWS`를 통과하는가?
-  3. **실패·경계 경로(Negative Path)**: 성공 경로(Happy Path) 외에 잔고 부족, TP/SL 역전, `409 POSITION_EXISTS`, 동시 주문 레이스, `503 MARKET_UNAVAILABLE`, 계좌 리셋 후 집계 격리까지 검증하는가?
-  4. **속성 기반 퍼징(Property-Based)**: `fast-check`로 무작위 입력 수천 회에 대해 수학 불변식(청산가·uPnL·슬라이더 항등식)을 검증하는가?
+  3. **실패·경계 경로(Negative Path)**: 성공 경로(Happy Path) 외에 잔고 부족, TP/SL 역전, 마진 모드 전환 `409 POSITION_EXISTS`, 격리 마진·라이브 레버리지 조정 경계(`400 INSUFFICIENT_MARGIN`/`400 INVALID_ORDER`), 동시 주문 레이스, `503 MARKET_UNAVAILABLE`, 계좌 리셋 후 집계 격리까지 검증하는가?
+  4. **속성 기반 퍼징(Property-Based)**: `fast-check`로 무작위 입력 수천 회에 대해 수학 불변식(청산가·uPnL·슬라이더·펀딩피 배분·격리 마진 제거/레버리지 조정 항등식)을 검증하는가?
   5. **커버리지 숫자 너머의 사각지대**: `npm run test:coverage` 실행 후 퍼센트 숫자만 보지 말고, 미커버(Uncovered) 라인이 단순 UI 렌더링인지 치명적 에러·청산 분기인지 구분합니다.
 
 ---
@@ -212,8 +215,8 @@ sequenceDiagram
 실제 코드를 직접 확인한 기준의 **객관적 강점**과 **운영·확장 전 짚고 갈 Watchlist**입니다.
 
 ### 잘 갖춰진 강점 (Keep)
-- **단일 계약 + 속성 기반 검증**: `packages/shared`에 DTO·Zod·선물 수식을 단일화하고 `fast-check`(2,700회 무작위 퍼징)로 수학 불변식을 검증합니다.
-- **동시성·백프레셔 설계**: `UserLock` 직렬화 락 + `LiquidationMonitor`의 `inFlightSymbols`/`pendingRescan` 코얼레싱 + 사전 읽기 프리체크 패턴이 명확합니다.
+- **단일 계약 + 속성 기반 검증**: `packages/shared`에 DTO·Zod·선물 수식을 단일화하고 `fast-check`(3,250회 무작위 퍼징)로 수학 불변식을 검증합니다.
+- **동시성·백프레셔 설계**: `UserLock` 직렬화 락 + `LiquidationMonitor`의 `inFlightSymbols`/`pendingRescan` 코얼레싱 + 사전 읽기 프리체크 + `FundingMonitor` 멱등 정산·연쇄 청산 패턴이 명확합니다.
 - **테스트 백도어 3중 잠금**: `/api/test/*`가 `ENABLE_TEST_CONTROLS` · `MARKET_MODE=mock` · `NODE_ENV !== 'production'` 3중 가드 뒤에 격리되어 있습니다.
 - **프로덕션 빌드 기반 E2E + 무에러 진단**: `npm run test:regression`이 실제 `dist/` 산출물을 띄우고, `e2e/helpers.ts`의 `attachDiagnostics()`로 콘솔·네트워크·페이지 에러 0건을 강제합니다.
 - **우회 방지 가드레일**: `audit-guardrails.mjs` + `.githooks/pre-commit` + CI diff 감사가 타입 우회와 테스트 축소를 자동 차단합니다.
@@ -221,7 +224,7 @@ sequenceDiagram
 ### 운영·확장 시 점검할 Watchlist
 > 모의 거래소 MVP 범위에서는 의도된 트레이드오프이지만, **공개 배포·트래픽 증가·실거래 확장 시 우선 점검해야 할 항목**입니다.
 
-1. **복잡도 핫스팟 (Hotspot Files)**: [`apps/server/src/engine/trading-engine.ts`](./apps/server/src/engine/trading-engine.ts) (~1,080줄)와 [`apps/server/src/market/binance-feed.ts`](./apps/server/src/market/binance-feed.ts) (~939줄)는 레포 내 최대 파일입니다([`GEMINI.md`](./GEMINI.md) 권장 기준 300줄 초과). 기능 변경 시 버그가 가장 유입되기 쉬우므로 우선 리뷰 및 분리 후보로 관리합니다.
+1. **복잡도 핫스팟 (Hotspot Files)**: [`apps/server/src/engine/trading-engine.ts`](./apps/server/src/engine/trading-engine.ts) (~1,386줄)와 [`apps/server/src/market/binance-feed.ts`](./apps/server/src/market/binance-feed.ts) (~954줄)는 레포 내 최대 파일입니다([`GEMINI.md`](./GEMINI.md) 권장 기준 300줄 초과). 기능 변경 시 버그가 가장 유입되기 쉬우므로 우선 리뷰 및 분리 후보로 관리합니다.
 2. **리버스 프록시 뒤 HTTPS `Secure` 쿠키**: [`apps/server/src/auth/routes.ts`](./apps/server/src/auth/routes.ts)가 `setAuthCookie(reply, token, request.protocol === 'https')`를 사용하지만, [`apps/server/src/app.ts`](./apps/server/src/app.ts) Fastify 생성자에 `trustProxy`가 설정되어 있지 않습니다. Nginx·ALB·Cloudflare 등 TLS 종단 프록시 뒤 배포 시 `trustProxy` 활성화가 필요합니다.
 3. **WebSocket `Origin` 검증 (CSWSH 심층 방어)**: HTTP API는 `@fastify/cors`로 `CLIENT_ORIGIN`을 제한하지만, [`apps/server/src/ws/ws-server.ts`](./apps/server/src/ws/ws-server.ts)의 `/ws` 업그레이드 핸들러는 쿠키 인증 시 `req.headers.origin` 허용 목록을 별도로 검사하지 않습니다. `SameSite=Lax`가 1차 방어를 하지만 공개 배포 시 명시적 Origin 검증 추가가 권장됩니다.
 4. **인증·주문 Rate Limiting 및 이벤트 루프 부하**: [`apps/server/src/auth/password.ts`](./apps/server/src/auth/password.ts)는 동기 `scryptSync`를 사용하며 로그인/회원가입/주문 API에 별도 Rate Limit이 없습니다. 공개 배포 시 `@fastify/rate-limit` 및 비동기 `crypto.scrypt` 전환을 검토합니다.
@@ -274,8 +277,8 @@ apps/server/src/engine/ 와 apps/server/src/auth/ 만 읽고,
 - [ ] **2단계 · 계약/스키마**: [`apps/server/prisma/schema.prisma`](./apps/server/prisma/schema.prisma)의 제약·인덱스와 [`packages/shared/src/futures-math.ts`](./packages/shared/src/futures-math.ts), [`schemas.ts`](./packages/shared/src/schemas.ts)를 확인했다.
 - [ ] **3단계 · 고위험 코어**:
   - [ ] 보안/인증: [`password.ts`](./apps/server/src/auth/password.ts), [`jwt.ts`](./apps/server/src/auth/jwt.ts), [`auth/routes.ts`](./apps/server/src/auth/routes.ts) 및 주요 라우트의 `requireAuth`/소유권 검증을 확인했다.
-  - [ ] 동시성/엔진: [`user-lock.ts`](./apps/server/src/engine/user-lock.ts), [`trading-engine.ts`](./apps/server/src/engine/trading-engine.ts), [`fill-executor.ts`](./apps/server/src/engine/fill-executor.ts), [`liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts)의 락·트랜잭션·커밋 후 알림 순서를 확인했다.
-  - [ ] 틱 루프/외부 피드: [`liquidation-monitor.ts`](./apps/server/src/engine/liquidation-monitor.ts), [`binance-feed.ts`](./apps/server/src/market/binance-feed.ts), [`ws-server.ts`](./apps/server/src/ws/ws-server.ts)의 백프레셔·폴백 청산 중지·소켓 정리 로직을 확인했다.
+  - [ ] 동시성/엔진: [`user-lock.ts`](./apps/server/src/engine/user-lock.ts), [`trading-engine.ts`](./apps/server/src/engine/trading-engine.ts), [`fill-executor.ts`](./apps/server/src/engine/fill-executor.ts), [`liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts), [`funding-settlement.ts`](./apps/server/src/engine/funding-settlement.ts)의 락·트랜잭션·연쇄 정산·커밋 후 알림 순서를 확인했다.
+  - [ ] 틱·펀딩 루프/외부 피드: [`liquidation-monitor.ts`](./apps/server/src/engine/liquidation-monitor.ts), [`funding-monitor.ts`](./apps/server/src/engine/funding-monitor.ts), [`binance-feed.ts`](./apps/server/src/market/binance-feed.ts), [`ws-server.ts`](./apps/server/src/ws/ws-server.ts)의 백프레셔·폴백 중지·멱등 정산·소켓 정리 로직을 확인했다.
 - [ ] **4단계 · 수직 관통**: 시장가 주문(Slice A)과 마크가 급변 청산(Slice B) 흐름을 프론트↔백엔드 끝까지 1회 따라가 보았다.
 - [ ] **5단계 · 검증 하네스**: `npm run test:coverage`와 `npm run test:regression` 결과를 직접 확인하고, [`scripts/audit-guardrails.mjs`](./scripts/audit-guardrails.mjs) 및 핵심 테스트의 assertion 품질을 점검했다.
 - [ ] **Watchlist 판단**: 섹션 4의 6가지 Watchlist 중 현재 목표(학습·포트폴리오·실서비스 배포)에 따라 보완할 항목을 선별했다.

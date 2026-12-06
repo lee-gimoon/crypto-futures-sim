@@ -1,6 +1,6 @@
 # CryptoFutures Sim — 테스트 목록 & 파이프라인 가이드 (`TESTING.md`)
 
-> 이 문서는 **CryptoFutures Sim** 프로젝트의 전체 테스트 구성(22개 파일 · 134개 실행 케이스)과 **로컬 PC(`pre-commit` · `test:regression`) ↔ GitHub Actions CI(`ci.yml`)**의 정확한 실행 순서 및 동작 방식을 정리한 기준 문서입니다.
+> 이 문서는 **CryptoFutures Sim** 프로젝트의 전체 테스트 구성(31개 파일 · 232개 실행 케이스)과 **로컬 PC(`pre-commit` · `test:regression`) ↔ GitHub Actions CI(`ci.yml`)**의 정확한 실행 순서 및 동작 방식을 정리한 기준 문서입니다.
 
 ---
 
@@ -14,8 +14,8 @@
   └─ Typecheck (shared + all)           3. ESLint
                                         4. Typecheck (shared빌드 → server → web → e2e)
                                         5. Production Build (shared → server → web)
-                                        6. Vitest 123개 + V8 커버리지 임계치
-                                        7. Playwright E2E 11개 (프로덕션 dist/ 대상)
+                                        6. Vitest 211개 + V8 커버리지 임계치
+                                        7. Playwright E2E 21개 (프로덕션 dist/ 대상)
                                                  │
                                                  ▼ git push origin master (또는 PR)
 [3단계: 원격 클린 서버 검증 (GitHub Actions - ubuntu-latest)]
@@ -23,7 +23,7 @@
   ├─ Job 1: Audit, Static Checks, Build & Vitest (1~6단계 + PR diff 감사 + 커버리지 업로드)
   │    │  (Job 1 성공 시에만 진행: needs)
   │    ▼
-  └─ Job 2: Playwright E2E Regression (전체 빌드 → 프로덕션 dist/ 대상 E2E 11개, 실패 시 리포트 업로드)
+  └─ Job 2: Playwright E2E Regression (전체 빌드 → 프로덕션 dist/ 대상 E2E 21개, 실패 시 리포트 업로드)
                                                  │
                                                  ▼ (주요 UI·릴리즈 시)
 [4단계: 실데이터 시각 검수 (수동 / 브라우저)]
@@ -34,18 +34,18 @@
 
 ---
 
-## 2. 테스트 분야별 구성 요약 (총 22개 파일 · 134개 케이스)
+## 2. 테스트 분야별 구성 요약 (총 31개 파일 · 232개 케이스)
 
 | 분야 (테스트 유형) | 도구 / 환경 | 파일 수 | 실행 케이스 수 | 역할 |
 |---|---|---:|---:|---|
 | **0. 정적 검증 & 가드레일** | `audit-guardrails.mjs`, ESLint, `tsc`, Vite Build | - | - | `any`·우회 주석·테스트 변조 차단, 문법·타입·빌드 검증 |
-| **1. 단위 테스트 (Unit)** | Vitest (`node`) | 8개 | 55개 | 선물 수식, 포매터, 캔들 계산, 주문 폼 수학, 피드 파싱/방어, WS 클라이언트 |
-| **2. 속성 기반 테스트 (Property-Based)** | Vitest + `fast-check` | 2개 | 11개 *(무작위 2,700회)* | 수학 불변식(청산가·uPnL·슬라이더·포트폴리오 항등식) 전수 퍼징 |
-| **3. 상태 스토어 테스트 (Store Unit)** | Vitest (`node`) | 2개 | 16개 | Zustand `auth-store`, `trading-store`, `market-store` 동기화 |
-| **4. React 컴포넌트 테스트 (Component)** | Vitest (`jsdom`) + Testing Library | 3개 | 12개 | `OrderForm`, `PositionsTable`, `TpSlModal` 인터랙션·토스트 불변식 |
-| **5. 백엔드 엔진·API·WS 통합 테스트 (Integration)** | Vitest (`node`) + 임시 SQLite/Prisma + Fastify `inject`/`injectWS` | 3개 | 29개 | `TradingEngine`, `LiquidationMonitor`, `UserLock`, 전체 REST/WS 계약, 테스트 제어 보안 |
-| **6. 브라우저 E2E 회귀 테스트 (End-to-End)** | Playwright Chromium (`MARKET_MODE=mock`, 격리 포트 `4001`/`5174`) | 4개 | 11개 | 실제 브라우저 UI·DB 영속성·WS 실시간 체결/TP·SL/청산·콘솔/네트워크 0에러 |
-| **총합 (자동화 테스트)** | **Vitest 18개 + Playwright 4개** | **22개** | **134개** | `it.each(...)` 확장 케이스 포함 실제 실행 수 기준 |
+| **1. 단위 테스트 (Unit)** | Vitest (`node` / `jsdom` 유틸) | 11개 | 91개 | 선물 수식, 설정 검증, DB 푸시 스크립트, 포매터, 캔들·수평선 계산, 주문 폼 수학, 피드 파싱/복구, WS 클라이언트 |
+| **2. 속성 기반 테스트 (Property-Based)** | Vitest + `fast-check` | 2개 | 13개 *(무작위 3,250회)* | 수학 불변식(청산가·uPnL·슬라이더·펀딩피 배분·격리 마진 제거/레버리지 조정 항등식) 전수 퍼징 |
+| **3. 상태 스토어 테스트 (Store Unit)** | Vitest (`node`) | 2개 | 20개 | Zustand `auth-store`, `trading-store`, `market-store` 동기화 |
+| **4. React 컴포넌트·라우팅 테스트 (Component)** | Vitest (`jsdom`) + Testing Library | 7개 | 39개 | `OrderForm`, `PositionsTable`, `TpSlModal`, `PositionManagementModals`, `FundingHistoryTable`, `FeedStatusBadge`, `auth-redirect` 인터랙션·토스트 불변식 |
+| **5. 백엔드 엔진·API·WS 통합 테스트 (Integration)** | Vitest (`node`) + 임시 SQLite/Prisma + Fastify `inject`/`injectWS` | 5개 | 48개 | `TradingEngine`, `LiquidationMonitor`, `FundingMonitor`, 포지션 관리(격리 마진·라이브 레버리지·부분/지정가 청산), `UserLock`, 전체 REST/WS 계약, 테스트 제어 보안 |
+| **6. 브라우저 E2E 회귀 테스트 (End-to-End)** | Playwright Chromium (`MARKET_MODE=mock`, 격리 포트 `4001`/`5174`) | 4개 | 21개 | 실제 브라우저 UI·DB 영속성·WS 실시간 체결/TP·SL/펀딩피/강제청산·포지션 관리·콘솔/네트워크 0에러 |
+| **총합 (자동화 테스트)** | **Vitest 27개 + Playwright 4개** | **31개** | **232개** | `it.each(...)` 확장 케이스 포함 실제 실행 수 기준 |
 
 ---
 
@@ -54,7 +54,7 @@
 ### ① 커밋 직전 자동 게이트 — 로컬 `pre-commit` 훅
 - 설정 파일: [`.githooks/pre-commit`](./.githooks/pre-commit)
 - 자동 설치: `npm install` / `npm ci` 시 `prepare`([`scripts/install-hooks.mjs`](./scripts/install-hooks.mjs))가 `git config core.hooksPath .githooks`를 자동 설정 (수동 실행: `npm run hooks:install`)
-- `git commit` 실행 시 아래 **3단계**가 자동 실행됩니다:
+- `git commit` 실행 시 아래 **3단계**가 자동 실행됩니다 *(단, `.md` 문서 파일만 staged된 커밋은 자동 스킵)*:
   1. `node scripts/audit-guardrails.mjs --staged` — 코드베이스 전체 + staged diff 검사 (`@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `eslint-disable`, 명시적 `any`, `.skip`/`.only`/`.fixme`/`xit`/`fit`, 테스트 파일 삭제, 테스트 내 `expect()` 순감소 차단)
   2. `npm run lint` — ESLint 전체 검사
   3. `npm run typecheck` — `shared` 선행 빌드 후 `server` → `web` → `e2e` 타입체크
@@ -72,20 +72,20 @@
 | **3** | **ESLint** | `npm run lint` | [`eslint.config.mjs`](./eslint.config.mjs) 기준 JS/TS/React Hooks 규칙 0에러 |
 | **4** | **Typecheck** | `npm run typecheck` | ① `shared` 빌드(`dist/index.d.ts` 생성 + 타입체크) → ② `server` `--noEmit` → ③ `web` `--noEmit` → ④ `e2e` ([`tsconfig.e2e.json`](./tsconfig.e2e.json)) `--noEmit` |
 | **5** | **Production Build** | `npm run build` | ① `shared` (`tsc`) → ② `server` (`tsc` → `apps/server/dist/index.js`) → ③ `web` (`vite build` → `apps/web/dist/`) |
-| **6** | **Vitest + Coverage** | `npm run test:coverage` | 워크스페이스 순차 실행 (**18개 파일 · 123개 케이스** + V8 커버리지 임계치 검증) |
-| **7** | **Playwright E2E** | `E2E_USE_BUILD=true npm run test:e2e` | **프로덕션 빌드**(`dist/index.js` + `vite preview`) 대상 Chromium E2E (**4개 파일 · 11개 케이스**) |
+| **6** | **Vitest + Coverage** | `npm run test:coverage` | 워크스페이스 순차 실행 (**27개 파일 · 211개 케이스** + V8 커버리지 임계치 검증) |
+| **7** | **Playwright E2E** | `E2E_USE_BUILD=true npm run test:e2e` | **프로덕션 빌드**(`dist/index.js` + `vite preview`) 대상 Chromium E2E (**4개 파일 · 21개 케이스**) |
 
 #### 6단계(Vitest) 내부 실행 순서 · DB 격리 · 커버리지 임계치
-1. **`@crypto-futures-sim/shared`** ([`packages/shared/vitest.config.ts`](./packages/shared/vitest.config.ts)) — **2개 파일 · 23개 케이스**
-   - `futures-math.test.ts` (단위 16개), `futures-math.property.test.ts` (`fast-check` 속성 7개 · 1,650회)
+1. **`@crypto-futures-sim/shared`** ([`packages/shared/vitest.config.ts`](./packages/shared/vitest.config.ts)) — **2개 파일 · 32개 케이스**
+   - `futures-math.test.ts` (단위 23개), `futures-math.property.test.ts` (`fast-check` 속성 9개 · 2,200회)
    - 커버리지 임계치: `lines >= 90%`, `statements >= 90%`, `branches >= 80%`, `functions >= 80%` *(type-only `api.ts` 제외)*
-2. **`@crypto-futures-sim/server`** ([`apps/server/vitest.config.ts`](./apps/server/vitest.config.ts)) — **5개 파일 · 36개 케이스 (`fileParallelism: false` 직렬 실행)**
-   - `health.test.ts` (1개), `market-feeds.test.ts` (6개), `test-controls.test.ts` (3개), `trading-engine.test.ts` (17개), `api-integration.test.ts` (9개)
+2. **`@crypto-futures-sim/server`** ([`apps/server/vitest.config.ts`](./apps/server/vitest.config.ts)) — **9개 파일 · 78개 케이스 (`fileParallelism: false` 직렬 실행)**
+   - `health.test.ts` (2개), `config.test.ts` (5개), `market-feeds.test.ts` (20개), `prisma-db-push.test.ts` (3개), `test-controls.test.ts` (3개), `trading-engine.test.ts` (24개), `funding-settlement.test.ts` (4개), `position-management.test.ts` (3개), `api-integration.test.ts` (14개)
    - DB가 필요한 테스트는 전부 `os.tmpdir()` 임시 SQLite DB를 생성·정리하므로 **로컬 `dev.db`를 전혀 건드리지 않음**
    - 커버리지 임계치: `lines >= 80%`, `statements >= 80%`, `branches >= 75%`, `functions >= 80%` *(`src/index.ts` 제외)*
-3. **`@crypto-futures-sim/web`** ([`apps/web/vitest.config.ts`](./apps/web/vitest.config.ts)) — **11개 파일 · 64개 케이스 (병렬 실행)**
-   - Node 환경 8개 파일(52개): `sanity.test.ts` (1), `format.test.ts` (2), `candle-legend.test.ts` (3), `order-form-math.test.ts` (21), `order-form-math.property.test.ts` (4 · 1,050회), `ws-client.test.ts` (5), `auth-store.test.ts` (5), `trading-store.test.ts` (11)
-   - `jsdom` + Testing Library 3개 파일(12개): `OrderForm.test.tsx` (6), `PositionsTable.test.tsx` (3), `TpSlModal.test.tsx` (3)
+3. **`@crypto-futures-sim/web`** ([`apps/web/vitest.config.ts`](./apps/web/vitest.config.ts)) — **16개 파일 · 101개 케이스 (병렬 실행)**
+   - Node 환경 8개 파일(60개): `sanity.test.ts` (2), `format.test.ts` (2), `candle-legend.test.ts` (4), `order-form-math.test.ts` (23), `order-form-math.property.test.ts` (4 · 1,050회), `ws-client.test.ts` (5), `auth-store.test.ts` (5), `trading-store.test.ts` (15)
+   - `jsdom` (+ Testing Library) 8개 파일(41개): `price-lines.test.ts` (2), `FeedStatusBadge.test.tsx` (5), `FundingHistoryTable.test.tsx` (3), `OrderForm.test.tsx` (9), `PositionsTable.test.tsx` (5), `TpSlModal.test.tsx` (6), `PositionManagementModals.test.tsx` (3), `auth-redirect.test.tsx` (8)
    - 커버리지 임계치: `lines >= 40%`, `statements >= 40%`, `branches >= 70%`, `functions >= 50%` *(`src/main.tsx` 제외)*
 
 #### 7단계(Playwright E2E) 내부 실행 순서 · 격리 환경
@@ -94,16 +94,16 @@
   1. **백엔드 (`localhost:4001`)**: 기존 `apps/server/prisma/e2e.db*` 삭제 → `prisma db push --skip-generate`로 빈 DB 생성 → `MARKET_MODE=mock`, `MOCK_AUTO_TICK=false`, `ENABLE_TEST_CONTROLS=true`로 `node apps/server/dist/index.js` 기동 (`E2E_USE_BUILD=true` 시)
   2. **프론트엔드 (`localhost:5174`)**: `vite preview`로 빌드된 `apps/web/dist/` 서빙 (`/api`·`/ws` → `4001` 프록시)
 - **브라우저 스펙 실행**: Chromium 단일 워커(`workers: 1`, `fullyParallel: false`)로 **알파벳 순 직렬 실행**:
-  1. [`e2e/auth.spec.ts`](./e2e/auth.spec.ts) — `AUTH-01` → `AUTH-02` → `AUTH-03` (가입·로그인·가드·경계값·409 충돌)
-  2. [`e2e/deterministic-events.spec.ts`](./e2e/deterministic-events.spec.ts) — `DET-01` → `DET-02` → `DET-03` (주입 틱 기반 지정가 체결·TP/SL 트리거·격리 강제청산 + WS 토스트)
-  3. [`e2e/portfolio-leaderboard.spec.ts`](./e2e/portfolio-leaderboard.spec.ts) — `PL-01` → `PL-02` (포트폴리오 통계/수익곡선/원장·리더보드 정렬·계좌 리셋)
-  4. [`e2e/trading-flow.spec.ts`](./e2e/trading-flow.spec.ts) — `TRD-01` → `TRD-02` → `TRD-03` (터미널 전체 흐름·부정/경계 400/409·다중 심볼 격리)
+  1. [`e2e/auth.spec.ts`](./e2e/auth.spec.ts) — `AUTH-01` ~ `AUTH-04` (가입·로그인·가드·경계값·409 충돌·favicon·로그인 후 원래 경로 리다이렉트)
+  2. [`e2e/deterministic-events.spec.ts`](./e2e/deterministic-events.spec.ts) — `DET-01` ~ `DET-06` (주입 틱 기반 지정가 체결·TP/SL·STOP_MARKET SL·격리 강제청산·펀딩피 WS 정산·펀딩 부족 연쇄 강제청산)
+  3. [`e2e/portfolio-leaderboard.spec.ts`](./e2e/portfolio-leaderboard.spec.ts) — `PL-01` ~ `PL-03` (포트폴리오 통계/수익곡선/원장·리더보드 정렬·계좌 리셋·다중 유저 실시간 ROI 추월)
+  4. [`e2e/trading-flow.spec.ts`](./e2e/trading-flow.spec.ts) — `TRD-01` ~ `TRD-08` (터미널 전체 흐름·부정/경계 400/409·다중 심볼 격리·실효 레버리지·TP/SL 라이브 기준가·KST 차트 범례·추가진입/부분청산·격리 마진 ±/라이브 레버리지/부분 시장가·지정가 청산)
 - 모든 테스트는 [`e2e/helpers.ts`](./e2e/helpers.ts)의 `attachDiagnostics()`로 `pageerror`, `console.error`, `requestfailed`, 예상 외 `/api/*` 4xx/5xx가 **0건**임을 검증합니다.
 
 ---
 
 ### ③ 원격 서버 검증 — GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))
-- **트리거**: `main`·`master` 브랜치 `push` 및 모든 `pull_request` (동일 ref 중복 실행 시 이전 실행 자동 취소)
+- **트리거**: `main`·`master` 브랜치 `push` 및 모든 `pull_request` (`**/*.md` 문서 전용 변경은 `paths-ignore`로 자동 스킵, 동일 ref 중복 실행 시 이전 실행 자동 취소)
 - **실행 환경**: GitHub 클라우드 클린 Linux (`ubuntu-latest`, Node.js 24)
 - **2개 Job 직렬 의존 (`needs: static-unit-integration`)**:
   1. **Job 1 — `Audit, Static Checks, Build & Vitest`**
@@ -114,14 +114,14 @@
      5. `npm run lint`
      6. `npm run typecheck` (`shared` 선행 빌드 → `server` → `web` → `e2e`)
      7. `npm run build` (`shared` → `server` → `web`)
-     8. `npm run test:coverage` (Vitest 123개 + V8 커버리지 임계치 검증)
+     8. `npm run test:coverage` (Vitest 211개 + V8 커버리지 임계치 검증)
      9. `vitest-coverage` 아티팩트 업로드 (`always`)
   2. **Job 2 — `Playwright E2E Regression (Deterministic Mock)`** *(Job 1 통과 시에만 실행)*
      1. `Checkout` → `Setup Node 24` → `npm ci`
      2. `npm run db:generate`
      3. `npm run build` (`shared` → `server` → `web` 프로덕션 빌드)
      4. Playwright Chromium 캐시 복원 / 설치 (`~/.cache/ms-playwright`)
-     5. `E2E_USE_BUILD=true npm run test:e2e` (프로덕션 빌드 대상 11개 E2E 실행)
+     5. `E2E_USE_BUILD=true npm run test:e2e` (프로덕션 빌드 대상 21개 E2E 실행)
      6. *(실패 시)* `playwright-report` / `test-results` 아티팩트 업로드
 
 ---
@@ -161,7 +161,7 @@ npm run audit:guardrails:strict # CI/하네스 보호 파일 변경까지 엄격
 npm run lint                    # ESLint 전체 검사
 npm run typecheck               # shared 빌드 + server / web / e2e 타입체크
 npm run build                   # 전체 프로덕션 빌드
-npm test                        # Vitest 123개 테스트 (커버리지 없이 빠르게)
-npm run test:coverage           # Vitest 123개 + V8 커버리지 임계치 검증
+npm test                        # Vitest 211개 테스트 (커버리지 없이 빠르게)
+npm run test:coverage           # Vitest 211개 + V8 커버리지 임계치 검증
 npm run test:e2e                # Playwright E2E 단독 실행 (개발 서버 tsx + vite dev 기반)
 ```
