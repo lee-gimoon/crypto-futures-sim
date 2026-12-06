@@ -2,10 +2,12 @@ import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  adjustPositionMarginSchema,
   closePositionSchema,
   listTradesQuerySchema,
   symbolSchema,
   updateTpSlSchema,
+  type AdjustPositionMarginResponse,
   type ClosePositionResponse,
   type ListPositionsResponse,
   type ListTradesResponse,
@@ -61,6 +63,16 @@ export function registerPositionRoutes(
       const { symbol } = symbolParamsSchema.parse(request.params);
       const body = updateTpSlSchema.parse(request.body);
       return tradingEngine.updatePositionTpSl(request.userId!, symbol, body);
+    },
+  );
+
+  app.patch(
+    '/api/positions/:symbol/margin',
+    { preHandler: [requireAuth] },
+    async (request): Promise<AdjustPositionMarginResponse> => {
+      const { symbol } = symbolParamsSchema.parse(request.params);
+      const body = adjustPositionMarginSchema.parse(request.body);
+      return tradingEngine.adjustPositionMargin(request.userId!, symbol, body);
     },
   );
 

@@ -12,7 +12,9 @@ import {
   calculateInitialMargin,
   calculateIsolatedLiquidationPrice,
   calculateMaintenanceMargin,
+  calculateMaxAddableIsolatedMargin,
   calculateMaxOrderQuantity,
+  calculateMaxRemovableIsolatedMargin,
   calculateMergedEntryPrice,
   calculateOrderLockedMargin,
   calculateRoePercent,
@@ -21,6 +23,7 @@ import {
   isCrossLiquidated,
   isIsolatedLiquidated,
   isTpSlTriggered,
+  planLeverageAdjustment,
   roundPrice,
   roundQuantity,
   validateTpSlPrices,
@@ -344,6 +347,148 @@ describe('packages/shared futures-math exhaustive unit tests', () => {
         isolatedMarginDelta: 0,
         isolatedMarginAfter: 0,
       });
+    });
+  });
+
+  describe('Isolated margin add/remove caps & live leverage adjustment planning', () => {
+    it('caps maxAddableIsolatedMargin by both availableBalance and crossWalletBalance', () => {
+      // Cross has +2000 uPnL making availableBalance > walletBalance - isolatedUsed
+      expect(
+        calculateMaxAddableIsolatedMargin({
+          availableBalance: 3_000,
+          walletBalance: 2_000,
+          isolatedUsed: 1_000,
+        }),
+      ).toBe(1_000);
+
+      // Available balance is lower due to open order lock
+      expect(
+        calculateMaxAddableIsolatedMargin({
+          availableBalance: 400,
+          walletBalance: 2_000,
+          isolatedUsed: 1_000,
+        }),
+      ).toBe(400);
+
+      expect(
+        calculateMaxAddableIsolatedMargin({
+          availableBalance: Number.NaN,
+          walletBalance: 1_000,
+          isolatedUsed: 0,
+        }),
+      ).toBe(0);
+    });
+
+    it('computes Binance standard maxRemovableIsolatedMargin protecting requiredIM, MM, and unrealized loss', () => {
+      // Entry 95,000, qty 0.1, 10x -> requiredIM = 950; isolatedMargin = 950 -> 0 removable even in profit
+      expect(
+        calculateMaxRemovableIsolatedMargin({
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+          entryPrice: 95_000,
+          markPrice: 98_000,
+          quantity: 0.1,
+          leverage: 10,
+          isolatedMargin: 950,
+        }),
+      ).toBe(0);
+
+      // Added +500 margin (1450 total), flat -> 500 removable
+      expect(
+        calculateMaxRemovableIsolatedMargin({
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+          entryPrice: 95_000,
+          markPrice: 95_000,
+          quantity: 0.1,
+          leverage: 10,
+          isolatedMargin: 1_450,
+        }),
+      ).toBe(500);
+
+      // Added +500 margin, unrealized loss -200 -> only 300 removable
+      expect(
+        calculateMaxRemovableIsolatedMargin({
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+          entryPrice: 95_000,
+          markPrice: 93_000,
+          quantity: 0.1,
+          leverage: 10,
+          isolatedMargin: 1_450,
+        }),
+      ).toBe(300);
+
+      // Invalid inputs -> 0
+      expect(
+        calculateMaxRemovableIsolatedMargin({
+          symbol: 'BTCUSDT',
+          side: 'LONG',
+          entryPrice: 0,
+          markPrice: 95_000,
+          quantity: 0.1,
+          leverage: 10,
+          isolatedMargin: 950,
+        }),
+      ).toBe(0);
+    });
+
+    it('plans ISOLATED/CROSS leverage adjustments and open LIMIT order lockedMargin deltas', () => {
+      const isoPos = {
+        symbol: 'BTCUSDT' as const,
+        side: 'LONG' as const,
+        marginMode: 'ISOLATED' as const,
+        leverage: 10,
+        quantity: 0.1,
+        entryPrice: 95_000,
+        isolatedMargin: 950,
+      };
+      const limitOrders = [
+        {
+          price: 90_000,
+          quantity: 0.1,
+          reduceOnly: false,
+          lockedMargin: calculateOrderLockedMargin(90_000, 0.1, 10, false),
+        },
+        {
+          price: 99_000,
+          quantity: 0.1,
+          reduceOnly: true,
+          lockedMargin: 0,
+        },
+      ];
+
+      // Raising ISOLATED 10x -> 20x preserves isolatedMargin (delta 0) and frees order lock (-450)
+      const raisePlan = planLeverageAdjustment({
+        position: isoPos,
+        openLimitOrders: limitOrders,
+        nextLeverage: 20,
+      });
+      expect(raisePlan.isolatedMarginDelta).toBe(0);
+      expect(raisePlan.nextIsolatedMargin).toBe(950);
+      expect(raisePlan.orderLockedMarginDelta).toBeCloseTo(-450, 4);
+      expect(raisePlan.totalMarginDelta).toBeCloseTo(-450, 4);
+      expect(raisePlan.estimatedLiquidationPrice).toBeGreaterThan(0);
+
+      // Lowering ISOLATED 10x -> 5x tops up isolatedMargin (+950) and increases order lock (+900)
+      const lowerPlan = planLeverageAdjustment({
+        position: isoPos,
+        openLimitOrders: limitOrders,
+        nextLeverage: 5,
+      });
+      expect(lowerPlan.isolatedMarginDelta).toBeCloseTo(950, 4);
+      expect(lowerPlan.nextIsolatedMargin).toBeCloseTo(1_900, 4);
+      expect(lowerPlan.orderLockedMarginDelta).toBeCloseTo(900, 4);
+      expect(lowerPlan.totalMarginDelta).toBeCloseTo(1_850, 4);
+
+      // CROSS 10x -> 20x frees crossInitialMargin (-475)
+      const crossPlan = planLeverageAdjustment({
+        position: { ...isoPos, marginMode: 'CROSS', isolatedMargin: 0 },
+        openLimitOrders: [],
+        nextLeverage: 20,
+      });
+      expect(crossPlan.crossInitialMarginDelta).toBeCloseTo(-475, 4);
+      expect(crossPlan.estimatedLiquidationPrice).toBeNull();
     });
   });
 });

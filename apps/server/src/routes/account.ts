@@ -51,11 +51,7 @@ export function registerAccountRoutes(
     { preHandler: [requireAuth] },
     async (request): Promise<UpdatePreferenceResponse> => {
       const input = updatePreferenceSchema.parse(request.body);
-      const preference = await tradingEngine.updatePreference(
-        request.userId!,
-        input,
-      );
-      return { preference };
+      return tradingEngine.updatePreferenceWithSnapshot(request.userId!, input);
     },
   );
 

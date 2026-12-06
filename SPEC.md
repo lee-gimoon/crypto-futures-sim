@@ -34,8 +34,8 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
      - 상단 네비게이션 + 심볼 선택/24h 티커·마크가·펀딩비·피드상태 바
      - 메인 차트: **TradingView Lightweight Charts** (`1m/5m/15m/1h/4h/1d` 캔들 + 거래량 + 로컬 시간(KST) X축·크로스헤어 + 캔들 호버 OHLCV/등락률/진폭 `CandleLegendBar` + 내 진입가·청산가·TP/SL 증분(`applyOptions`) 수평선)
      - 실시간 호가창(클릭 시 지정가 자동 입력) & 최근 체결 내역 탭
-     - 주문 패널(교차/격리 전환, 레버리지 모달 — 포지션 보유 중 `effectiveLeverage` 반영 및 `409 POSITION_EXISTS` 안내, 지정가/시장가 탭, 수량/USDT 입력, 25/50/75/100% 슬라이더, TP/SL 체크박스, 예상 필요증거금·예상 청산가 미리보기, 롱 매수/숏 매도 버튼)
-     - 하단 탭: 보유 포지션(실시간 uPnL·ROE%·청산가·예상 펀딩비·TP/SL 편집·시장가 청산), 미체결 주문(개별/전체 취소), 주문 내역, 체결 내역, 펀딩 내역
+     - 주문 패널(교차/격리 전환, 레버리지 모달 — 포지션 보유 중에도 실시간 레버리지 조정·추가 필요증거금/청산가 미리보기 지원, 마진 모드 변경만 `409 POSITION_EXISTS` 차단, 지정가/시장가 탭, 수량/USDT 입력, 25/50/75/100% 슬라이더, TP/SL 체크박스, 예상 필요증거금·예상 청산가 미리보기, 롱 매수/숏 매도 버튼)
+     - 하단 탭: 보유 포지션(실시간 uPnL·ROE%·청산가·예상 펀딩비·격리 마진 추가/제거·레버리지 조정·TP/SL 편집·부분/지정가 청산 모달·1클릭 시장가 청산), 미체결 주문(개별/전체 취소), 주문 내역, 체결 내역, 펀딩 내역
    - `/portfolio`: 계좌 요약(총자산·지갑잔고·가용잔고·uPnL·실현손익·누적 수수료·누적 펀딩비·ROI%), 승률·Profit Factor·최고/최저 거래, 수익 곡선 차트, 체결/펀딩/원장 내역, 계좌 리셋 모달
    - `/leaderboard`: 전체 등록 유저 실시간 마크가 반영 수익률(`ROI%`) / 실현손익 / 승률 랭킹(DB SQL 집계), 내 순위 하이라이트
    - `/login`, `/register`: 인증 화면 (`ProtectedRoute` 미인증 리다이렉트 시 `state.from` 원래 경로 보존 후 안전 복귀)
@@ -178,7 +178,7 @@ crypto-futures-sim/
 │           │   ├── chart/           # FuturesChart, CandleLegendBar, candle-legend.ts, price-lines.ts
 │           │   ├── orderbook/       # OrderBook, RecentTrades
 │           │   ├── order/           # OrderForm, LeverageModal
-│           │   ├── positions/       # PositionsTable, OpenOrdersTable, OrderHistoryTable, TradeHistoryTable, FundingHistoryTable, TpSlModal
+│           │   ├── positions/       # PositionsTable, OpenOrdersTable, OrderHistoryTable, TradeHistoryTable, FundingHistoryTable, TpSlModal, AdjustMarginModal, ClosePositionModal
 │           │   └── common/          # ToastContainer, ConfirmModal, ProtectedRoute
 │           ├── pages/
 │           │   ├── TradePage.tsx
@@ -326,6 +326,14 @@ crypto-futures-sim/
      - **격리(`ISOLATED`) 지불(`-`)**: `usableAvailable = max(0, min(availableBalance, walletBalance - otherIsolatedUsed - isolatedMargin))`에서 우선 차감하고, 부족분만 해당 포지션의 `isolatedMargin`(0 하한)과 `walletBalance`에서 동시 차감해 타 포지션 증거금 침해를 차단함.
    - 청산 연동: 펀딩비 정산 직후 동일 `UserLock` 안에서 `settleUserLiquidations`를 즉시 실행해 격리 증거금 부족 또는 교차 자산 감소로 유지증거금 미달 시 즉시 강제청산함.
    - 회계 집계: `realizedPnl`은 기존 수수료(`totalFees`)와 동일하게 순수 매매 손익만 유지하고, `PortfolioStatsDto.totalFundingFee`로 현재 라운드(`createdAt > lastResetAt`) 누적 펀딩비를 별도 집계함(`walletBalance`·`totalEquity`·`ROI%`·`equityCurve`·리더보드 `ROI%`에는 자동 반영).
+9. **격리 마진 추가/제거 및 보유 중 레버리지 조정 규칙 (바이낸스 표준)**
+   - **격리 마진 추가 (`ADD`)**: `maxAddable = max(0, min(availableBalance, walletBalance - isolatedUsed))` 한도 내에서 `position.isolatedMargin`을 증가시킴(`walletBalance` 불변, 원장/수익곡선 미기록).
+   - **격리 마진 제거 (`REMOVE`)**: `floorMargin = max(requiredInitialMargin, maintenanceMargin)` 기준으로 `maxRemovable = max(0, min(isolatedMargin - floorMargin, isolatedMargin + uPnL - floorMargin))` 한도 내에서만 회수 허용(개시증거금 이하 인출 및 미실현 수익 인출 차단).
+   - **포지션 보유 중 레버리지 조정**:
+     - `marginMode` 변경은 포지션 보유 중 계속 `409 POSITION_EXISTS`로 차단함.
+     - `CROSS` 레버리지 변경: 개시증거금 증감분을 `availableBalance`에 반영(하향 시 부족하면 `400 INSUFFICIENT_MARGIN`).
+     - `ISOLATED` 레버리지 변경: 하향 시 새 `requiredInitialMargin` 대비 부족분을 `availableBalance`에서 자동 투입하며, 상향 시 기존 `isolatedMargin`은 유지해 청산가 급변을 방지함(초과분은 격리 마진 제거로 수동 회수 가능).
+     - 같은 심볼의 `OPEN` `LIMIT` 주문은 새 레버리지 기준으로 `leverage`와 `lockedMargin`을 함께 재계산하며(`TAKE_PROFIT_MARKET`/`STOP_MARKET`/`reduceOnly`는 `leverage`만 동기화), 포지션+주문 총 추가 필요 증거금 부족 시 `400 INSUFFICIENT_MARGIN`으로 거부함.
 
 ---
 
@@ -529,7 +537,7 @@ export interface ApiErrorResponse {
 | **Market** | `GET /api/market/trades` | X | `?symbol=&limit=50` | `200 { symbol, trades: MarketTradeDto[] }` | `400` |
 | **Account** | `GET /api/account/summary` | O | - | `200 { account: AccountSummaryDto }` | `401` |
 | **Account** | `GET /api/account/preferences` | O | - | `200 { preferences: SymbolPreferenceDto[] }` | `401` |
-| **Account** | `PATCH /api/account/preferences` | O | `{ symbol, leverage?, marginMode? }` | `200 { preference: SymbolPreferenceDto }` | `400`, `409 POSITION_EXISTS` *(포지션 보유 중 `marginMode`·`leverage` 변경 모두 차단)* |
+| **Account** | `PATCH /api/account/preferences` | O | `{ symbol, leverage?, marginMode? }` | `200 { preference, account?, position?, openOrders? }` | `400 INSUFFICIENT_MARGIN`, `409 POSITION_EXISTS` *(`marginMode` 변경만 포지션 보유 중 차단; `leverage`는 보유 중 조정 및 미체결 지정가 재계산 지원)*, `503 MARKET_UNAVAILABLE` |
 | **Account** | `POST /api/account/reset` | O | - | `200 { account, resetCount }` | `401` |
 | **Account** | `GET /api/account/portfolio` | O | - | `200 { portfolio: PortfolioStatsDto }` | `401` |
 | **Account** | `GET /api/account/ledger` | O | `?limit=100` | `200 { entries: LedgerEntryDto[] }` *(`lastResetAt` 필터 미적용 — 전체 원장 유지)* | `401` |
@@ -541,6 +549,7 @@ export interface ApiErrorResponse {
 | **Positions** | `GET /api/positions` | O | - | `200 { positions: EnrichedPositionDto[] }` | `401` |
 | **Positions** | `POST /api/positions/:symbol/close` | O | `{ quantity? }` | `200 { position, trade, account }` | `400`, `404`, `503 MARKET_UNAVAILABLE` |
 | **Positions** | `PATCH /api/positions/:symbol/tpsl` | O | `{ takeProfitPrice: number \| null, stopLossPrice: number \| null }` | `200 { position: EnrichedPositionDto }` | `400 INVALID_TPSL`, `404`, `503 MARKET_UNAVAILABLE` *(TP/SL 설정 시)* |
+| **Positions** | `PATCH /api/positions/:symbol/margin` | O | `{ action: 'ADD' \| 'REMOVE', amount: number }` | `200 { position: EnrichedPositionDto, account: AccountSummaryDto }` | `400 INVALID_ORDER / INSUFFICIENT_MARGIN`, `404`, `503 MARKET_UNAVAILABLE` |
 | **Trades** | `GET /api/trades` | O | `?symbol?&limit=100` | `200 { trades: TradeDto[] }` *(`lastResetAt` 이후 체결만 반환)* | `401` |
 | **Ranking** | `GET /api/leaderboard` | 선택 | `?sortBy=roi\|realizedPnl\|winRate&limit=50` | `200 { updatedAt, entries: LeaderboardEntryDto[], myRank: LeaderboardEntryDto \| null }` | `400` |
 

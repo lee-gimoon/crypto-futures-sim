@@ -9,6 +9,7 @@ import {
 export const symbolSchema = z.enum(SYMBOLS);
 export const klineIntervalSchema = z.enum(KLINE_INTERVALS);
 export const marginModeSchema = z.enum(['ISOLATED', 'CROSS']);
+export const marginAdjustmentActionSchema = z.enum(['ADD', 'REMOVE']);
 export const orderSideSchema = z.enum(['BUY', 'SELL']);
 export const orderTypeSchema = z.enum(['MARKET', 'LIMIT']);
 export const leaderboardSortBySchema = z.enum(['roi', 'realizedPnl', 'winRate']);
@@ -96,6 +97,11 @@ export const closePositionSchema = z.object({
 export const updateTpSlSchema = z.object({
   takeProfitPrice: z.number().positive('익절가(TP)는 0보다 커야 합니다.').nullable(),
   stopLossPrice: z.number().positive('손절가(SL)는 0보다 커야 합니다.').nullable(),
+});
+
+export const adjustPositionMarginSchema = z.object({
+  action: marginAdjustmentActionSchema,
+  amount: z.number().finite().positive('조정 금액은 0보다 커야 합니다.'),
 });
 
 export const listTradesQuerySchema = z.object({

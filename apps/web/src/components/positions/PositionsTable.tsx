@@ -17,16 +17,27 @@ import {
 } from '../../lib/format';
 import { useMarketStore } from '../../stores/market-store';
 import { useTradingStore } from '../../stores/trading-store';
+import { LeverageModal } from '../order/LeverageModal';
+import { AdjustMarginModal } from './AdjustMarginModal';
+import { ClosePositionModal } from './ClosePositionModal';
 import { TpSlModal } from './TpSlModal';
 
 export function PositionsTable() {
   const tickers = useMarketStore((s) => s.tickers);
+  const account = useTradingStore((s) => s.account);
   const positions = useTradingStore((s) => s.positions);
+  const openOrders = useTradingStore((s) => s.openOrders);
   const closePosition = useTradingStore((s) => s.closePosition);
   const updatePositionTpSl = useTradingStore((s) => s.updatePositionTpSl);
+  const updatePreference = useTradingStore((s) => s.updatePreference);
   const addToast = useTradingStore((s) => s.addToast);
 
   const [editingSymbol, setEditingSymbol] = useState<SymbolCode | null>(null);
+  const [marginSymbol, setMarginSymbol] = useState<SymbolCode | null>(null);
+  const [closeModalSymbol, setCloseModalSymbol] = useState<SymbolCode | null>(null);
+  const [leverageSymbol, setLeverageSymbol] = useState<SymbolCode | null>(null);
+  const [leverageError, setLeverageError] = useState<string | null>(null);
+  const [updatingLeverage, setUpdatingLeverage] = useState<boolean>(false);
   const [closingSymbol, setClosingSymbol] = useState<string | null>(null);
 
   const editingPosition = useMemo(
@@ -37,11 +48,54 @@ export function PositionsTable() {
     [positions, editingSymbol],
   );
 
+  const marginPosition = useMemo(
+    () =>
+      marginSymbol
+        ? positions.find((p) => p.symbol === marginSymbol) ?? null
+        : null,
+    [positions, marginSymbol],
+  );
+
+  const closeModalPosition = useMemo(
+    () =>
+      closeModalSymbol
+        ? positions.find((p) => p.symbol === closeModalSymbol) ?? null
+        : null,
+    [positions, closeModalSymbol],
+  );
+
+  const leveragePosition = useMemo(
+    () =>
+      leverageSymbol
+        ? positions.find((p) => p.symbol === leverageSymbol) ?? null
+        : null,
+    [positions, leverageSymbol],
+  );
+
   useEffect(() => {
     if (editingSymbol && !editingPosition) {
       setEditingSymbol(null);
     }
   }, [editingSymbol, editingPosition]);
+
+  useEffect(() => {
+    if (marginSymbol && !marginPosition) {
+      setMarginSymbol(null);
+    }
+  }, [marginSymbol, marginPosition]);
+
+  useEffect(() => {
+    if (closeModalSymbol && !closeModalPosition) {
+      setCloseModalSymbol(null);
+    }
+  }, [closeModalSymbol, closeModalPosition]);
+
+  useEffect(() => {
+    if (leverageSymbol && !leveragePosition) {
+      setLeverageSymbol(null);
+      setLeverageError(null);
+    }
+  }, [leverageSymbol, leveragePosition]);
 
   const handleClosePosition = async (pos: EnrichedPositionDto) => {
     setClosingSymbol(pos.symbol);
@@ -121,9 +175,18 @@ export function PositionsTable() {
                       >
                         {pos.side}
                       </span>
-                      <span className="rounded bg-[#2B3139] px-1.5 py-0.5 text-[10px] text-[#F0B90B] tabular-nums">
+                      <button
+                        type="button"
+                        data-testid={`position-leverage-btn-${pos.symbol}`}
+                        onClick={() => {
+                          setLeverageError(null);
+                          setLeverageSymbol(pos.symbol);
+                        }}
+                        title="레버리지 조정"
+                        className="rounded bg-[#2B3139] px-1.5 py-0.5 text-[10px] text-[#F0B90B] tabular-nums transition hover:bg-[#3A424D]"
+                      >
                         {pos.marginMode === 'ISOLATED' ? '격리' : '교차'} {pos.leverage}x
-                      </span>
+                      </button>
                     </div>
                   </td>
                   <td className="px-3 py-2.5 font-medium text-[#EAECEF] tabular-nums">
@@ -141,7 +204,20 @@ export function PositionsTable() {
                       : '-'}
                   </td>
                   <td className="px-3 py-2.5 text-[#EAECEF] tabular-nums">
-                    {formatUsdt(marginUsed)} USDT
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>{formatUsdt(marginUsed)} USDT</span>
+                      {pos.marginMode === 'ISOLATED' && (
+                        <button
+                          type="button"
+                          data-testid={`position-margin-btn-${pos.symbol}`}
+                          onClick={() => setMarginSymbol(pos.symbol)}
+                          title="격리 증거금 추가 / 제거"
+                          className="rounded border border-[#2B3139] bg-[#0B0E11] px-1.5 py-0.5 text-[10px] font-bold text-[#F0B90B] transition hover:border-[#F0B90B]/60 hover:bg-[#1E2329]"
+                        >
+                          ±
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td className={`px-3 py-2.5 font-semibold tabular-nums ${getPnlColorClass(pos.unrealizedPnl)}`}>
                     <div>{formatPnl(pos.unrealizedPnl)} USDT</div>
@@ -182,6 +258,14 @@ export function PositionsTable() {
                       </button>
                       <button
                         type="button"
+                        data-testid={`position-partial-close-btn-${pos.symbol}`}
+                        onClick={() => setCloseModalSymbol(pos.symbol)}
+                        className="rounded border border-[#2B3139] bg-[#0B0E11] px-2 py-1 text-[11px] font-medium text-[#EAECEF] transition hover:border-[#F0B90B]/60 hover:text-[#F0B90B]"
+                      >
+                        부분/지정가
+                      </button>
+                      <button
+                        type="button"
                         data-testid={`position-close-btn-${pos.symbol}`}
                         disabled={closingSymbol === pos.symbol}
                         onClick={() => void handleClosePosition(pos)}
@@ -214,6 +298,62 @@ export function PositionsTable() {
         }}
         onClose={() => setEditingSymbol(null)}
       />
+
+      <AdjustMarginModal
+        position={marginPosition}
+        onClose={() => setMarginSymbol(null)}
+      />
+
+      <ClosePositionModal
+        position={closeModalPosition}
+        onClose={() => setCloseModalSymbol(null)}
+      />
+
+      {leveragePosition && (
+        <LeverageModal
+          isOpen
+          symbol={leveragePosition.symbol}
+          currentLeverage={leveragePosition.leverage}
+          hasOpenPosition
+          openPosition={leveragePosition}
+          openOrders={openOrders}
+          availableBalance={account?.availableBalance ?? 0}
+          walletBalance={account?.walletBalance ?? 0}
+          isolatedUsed={account?.isolatedUsed ?? 0}
+          isSubmitting={updatingLeverage}
+          errorMessage={leverageError}
+          onConfirm={async (leverage) => {
+            setUpdatingLeverage(true);
+            setLeverageError(null);
+            try {
+              await updatePreference({
+                symbol: leveragePosition.symbol,
+                leverage,
+              });
+              addToast({
+                severity: 'success',
+                title: '레버리지 변경 완료',
+                message: `${leveragePosition.symbol} 레버리지가 ${leverage}x로 변경되었습니다.`,
+                symbol: leveragePosition.symbol,
+              });
+              setLeverageSymbol(null);
+            } catch (err) {
+              const msg =
+                err instanceof ApiError
+                  ? err.message
+                  : '레버리지 변경에 실패했습니다.';
+              setLeverageError(msg);
+              addToast({ severity: 'error', title: '레버리지 변경 실패', message: msg });
+            } finally {
+              setUpdatingLeverage(false);
+            }
+          }}
+          onClose={() => {
+            setLeverageSymbol(null);
+            setLeverageError(null);
+          }}
+        />
+      )}
     </>
   );
 }

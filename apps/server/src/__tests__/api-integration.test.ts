@@ -1153,15 +1153,28 @@ describe('API & WebSocket Layer 2 integration tests', () => {
     });
     expect(openRes.statusCode).toBe(201);
 
-    // #5: Changing leverage while position is open -> 409 POSITION_EXISTS
-    const levConflict = await app.inject({
+    // Live leverage change while position is open -> 200 OK (preserving isolatedMargin on raise)
+    const levRaise = await app.inject({
       method: 'PATCH',
       url: '/api/account/preferences',
       headers: { cookie },
       payload: { symbol: 'BTCUSDT', leverage: 20 },
     });
-    expect(levConflict.statusCode).toBe(409);
-    expect(levConflict.json<{ error: { code: string } }>().error.code).toBe(
+    expect(levRaise.statusCode).toBe(200);
+    const levRaiseBody = levRaise.json<UpdatePreferenceResponse>();
+    expect(levRaiseBody.preference.leverage).toBe(20);
+    expect(levRaiseBody.position?.leverage).toBe(20);
+    expect(levRaiseBody.position?.isolatedMargin).toBeCloseTo(950, 4);
+
+    // Margin mode change while position is open -> still 409 POSITION_EXISTS
+    const modeConflict = await app.inject({
+      method: 'PATCH',
+      url: '/api/account/preferences',
+      headers: { cookie },
+      payload: { symbol: 'BTCUSDT', marginMode: 'CROSS' },
+    });
+    expect(modeConflict.statusCode).toBe(409);
+    expect(modeConflict.json<{ error: { code: string } }>().error.code).toBe(
       'POSITION_EXISTS',
     );
 

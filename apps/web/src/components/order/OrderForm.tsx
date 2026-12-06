@@ -38,6 +38,7 @@ export function OrderForm() {
   const account = useTradingStore((s) => s.account);
   const preference = useTradingStore((s) => s.preferences[activeSymbol]);
   const positions = useTradingStore((s) => s.positions);
+  const openOrders = useTradingStore((s) => s.openOrders);
   const isSubmitting = useTradingStore((s) => s.isSubmitting);
   const placeOrder = useTradingStore((s) => s.placeOrder);
   const updatePreference = useTradingStore((s) => s.updatePreference);
@@ -675,6 +676,11 @@ export function OrderForm() {
         symbol={activeSymbol}
         currentLeverage={effectiveLeverage}
         hasOpenPosition={currentPosition !== null}
+        openPosition={currentPosition}
+        openOrders={openOrders}
+        availableBalance={availableBalance}
+        walletBalance={account?.walletBalance ?? 0}
+        isolatedUsed={account?.isolatedUsed ?? 0}
         isSubmitting={updatingPref}
         errorMessage={prefError}
         onConfirm={handleLeverageConfirm}

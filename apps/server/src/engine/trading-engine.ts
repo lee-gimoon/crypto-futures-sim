@@ -8,13 +8,18 @@ import {
   SYMBOL_SPECS,
   calculateFee,
   calculateInitialMargin,
+  calculateMaxAddableIsolatedMargin,
+  calculateMaxRemovableIsolatedMargin,
   calculateOrderLockedMargin,
   calculateUnrealizedPnl,
+  planLeverageAdjustment,
   roundPrice,
   roundQuantity,
   roundUsdt,
   validateTpSlPrices,
   type AccountSummaryDto,
+  type AdjustPositionMarginRequest,
+  type AdjustPositionMarginResponse,
   type CancelAllOrdersResponse,
   type CancelOrderResponse,
   type ClosePositionResponse,
@@ -30,6 +35,7 @@ import {
   type SymbolCode,
   type SymbolPreferenceDto,
   type UpdatePreferenceRequest,
+  type UpdatePreferenceResponse,
   type UpdateTpSlRequest,
   type UpdateTpSlResponse,
 } from '@crypto-futures-sim/shared';
@@ -123,6 +129,14 @@ export class TradingEngine {
     userId: string,
     input: UpdatePreferenceRequest,
   ): Promise<SymbolPreferenceDto> {
+    const res = await this.updatePreferenceWithSnapshot(userId, input);
+    return res.preference;
+  }
+
+  async updatePreferenceWithSnapshot(
+    userId: string,
+    input: UpdatePreferenceRequest,
+  ): Promise<UpdatePreferenceResponse> {
     const spec = SYMBOL_SPECS[input.symbol];
     if (
       input.leverage !== undefined &&
@@ -143,13 +157,18 @@ export class TradingEngine {
         input.symbol,
       );
       try {
-        const preference = await this.prisma.$transaction(async (tx) => {
-          const existingPos = await tx.position.findUnique({
-            where: { userId_symbol: { userId, symbol: input.symbol } },
-          });
-          const currentPref = await tx.userSymbolPreference.findUnique({
-            where: { userId_symbol: { userId, symbol: input.symbol } },
-          });
+        const txResult = await this.prisma.$transaction(async (tx) => {
+          const [existingPos, currentPref, openOrders] = await Promise.all([
+            tx.position.findUnique({
+              where: { userId_symbol: { userId, symbol: input.symbol } },
+            }),
+            tx.userSymbolPreference.findUnique({
+              where: { userId_symbol: { userId, symbol: input.symbol } },
+            }),
+            tx.order.findMany({
+              where: { userId, symbol: input.symbol, status: 'OPEN' },
+            }),
+          ]);
 
           const currentMode =
             (currentPref?.marginMode as MarginMode | undefined) ??
@@ -167,21 +186,127 @@ export class TradingEngine {
             );
           }
 
+          const currentLeverage =
+            existingPos?.leverage ?? currentPref?.leverage ?? DEFAULT_LEVERAGE;
+          const nextLeverage = input.leverage ?? currentLeverage;
+          const nextMarginMode = input.marginMode ?? currentMode;
+          const leverageChanged = nextLeverage !== currentLeverage;
+
           if (
+            leverageChanged &&
             existingPos &&
-            input.leverage !== undefined &&
-            input.leverage !== existingPos.leverage
+            !this.marketHub.isReadyForTrading()
           ) {
             throw new AppError(
-              409,
-              'POSITION_EXISTS',
-              '보유 중인 포지션이 있을 때는 레버리지를 변경할 수 없습니다.',
+              503,
+              'MARKET_UNAVAILABLE',
+              '실시간 시세 피드가 준비되지 않아 보유 포지션의 레버리지를 변경할 수 없습니다.',
             );
           }
 
-          const nextLeverage =
-            input.leverage ?? currentPref?.leverage ?? DEFAULT_LEVERAGE;
-          const nextMarginMode = input.marginMode ?? currentMode;
+          let mutatedAccount = false;
+
+          if (
+            input.leverage !== undefined &&
+            (existingPos !== null || openOrders.length > 0)
+          ) {
+            const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);
+            const rawFreeMargin = computeRawFreeMargin(snap);
+            const openLimitOrders = openOrders.filter(
+              (o) => o.type === 'LIMIT' && o.price !== null,
+            );
+
+            const plan = planLeverageAdjustment({
+              position: existingPos
+                ? {
+                    symbol: input.symbol,
+                    side: existingPos.side as PositionSide,
+                    marginMode: existingPos.marginMode as MarginMode,
+                    leverage: existingPos.leverage,
+                    quantity: existingPos.quantity,
+                    entryPrice: existingPos.entryPrice,
+                    isolatedMargin: existingPos.isolatedMargin,
+                  }
+                : null,
+              openLimitOrders: openLimitOrders.map((o) => ({
+                price: o.price!,
+                quantity: o.quantity,
+                reduceOnly: o.reduceOnly,
+                lockedMargin: o.lockedMargin,
+              })),
+              nextLeverage,
+            });
+
+            if (plan.isolatedMarginDelta > 0) {
+              const maxAddable = calculateMaxAddableIsolatedMargin({
+                availableBalance: snap.account.availableBalance,
+                walletBalance: snap.user.walletBalance,
+                isolatedUsed: snap.account.isolatedUsed,
+              });
+              if (maxAddable + 1e-9 < plan.isolatedMarginDelta) {
+                throw new AppError(
+                  400,
+                  'INSUFFICIENT_MARGIN',
+                  '가용 증거금이 부족해 레버리지를 낮출 수 없습니다.',
+                );
+              }
+            }
+
+            if (
+              plan.totalMarginDelta > 0 &&
+              rawFreeMargin + 1e-9 < plan.totalMarginDelta
+            ) {
+              throw new AppError(
+                400,
+                'INSUFFICIENT_MARGIN',
+                '가용 증거금이 부족해 레버리지를 변경할 수 없습니다.',
+              );
+            }
+
+            if (existingPos && leverageChanged) {
+              await tx.position.update({
+                where: { id: existingPos.id },
+                data: {
+                  leverage: nextLeverage,
+                  ...(existingPos.marginMode === 'ISOLATED' &&
+                  plan.isolatedMarginDelta > 0
+                    ? { isolatedMargin: plan.nextIsolatedMargin }
+                    : {}),
+                },
+              });
+              mutatedAccount = true;
+            }
+
+            for (const ord of openOrders) {
+              if (ord.type === 'LIMIT' && ord.price !== null) {
+                const nextLocked = calculateOrderLockedMargin(
+                  ord.price,
+                  ord.quantity,
+                  nextLeverage,
+                  ord.reduceOnly,
+                );
+                if (
+                  ord.leverage !== nextLeverage ||
+                  Math.abs(ord.lockedMargin - nextLocked) > 1e-9
+                ) {
+                  await tx.order.update({
+                    where: { id: ord.id },
+                    data: {
+                      leverage: nextLeverage,
+                      lockedMargin: nextLocked,
+                    },
+                  });
+                  mutatedAccount = true;
+                }
+              } else if (ord.leverage !== nextLeverage) {
+                await tx.order.update({
+                  where: { id: ord.id },
+                  data: { leverage: nextLeverage },
+                });
+                mutatedAccount = true;
+              }
+            }
+          }
 
           const saved = await tx.userSymbolPreference.upsert({
             where: { userId_symbol: { userId, symbol: input.symbol } },
@@ -197,22 +322,54 @@ export class TradingEngine {
             },
           });
 
-          return {
+          const preference: SymbolPreferenceDto = {
             symbol: saved.symbol as SymbolCode,
             leverage: saved.leverage,
             marginMode: saved.marginMode as MarginMode,
           };
+
+          const updatedSnap = await buildUserSnapshotTx(
+            tx,
+            this.marketHub,
+            userId,
+          );
+
+          return {
+            preference,
+            updatedSnap,
+            mutatedAccount,
+          };
         });
+
+        const position =
+          txResult.updatedSnap.positions.find(
+            (p) => p.symbol === input.symbol,
+          ) ?? null;
+
+        const nextSnapshot: AccountSnapshotPayload | null =
+          txResult.mutatedAccount
+            ? {
+                account: txResult.updatedSnap.account,
+                positions: txResult.updatedSnap.positions,
+                openOrders: txResult.updatedSnap.openOrders,
+              }
+            : preLiq.snapshot;
+
         return {
           error: null as unknown,
-          preference,
-          snapshot: preLiq.snapshot,
+          response: {
+            preference: txResult.preference,
+            account: txResult.updatedSnap.account,
+            position,
+            openOrders: txResult.updatedSnap.openOrders,
+          } satisfies UpdatePreferenceResponse,
+          snapshot: nextSnapshot,
           events: preLiq.events,
         };
       } catch (err) {
         return {
           error: err,
-          preference: null,
+          response: null,
           snapshot: preLiq.snapshot,
           events: preLiq.events,
         };
@@ -228,7 +385,7 @@ export class TradingEngine {
     if (res.error !== null) {
       throw res.error;
     }
-    return res.preference!;
+    return res.response!;
   }
 
   async resetAccount(userId: string): Promise<ResetAccountResponse> {
@@ -1083,5 +1240,147 @@ export class TradingEngine {
     }
 
     return { position: res.position! };
+  }
+
+  async adjustPositionMargin(
+    userId: string,
+    symbol: SymbolCode,
+    input: AdjustPositionMarginRequest,
+  ): Promise<AdjustPositionMarginResponse> {
+    if (!this.marketHub.isReadyForTrading()) {
+      throw new AppError(
+        503,
+        'MARKET_UNAVAILABLE',
+        '실시간 시세 피드가 준비되지 않아 격리 증거금을 조정할 수 없습니다.',
+      );
+    }
+
+    const amount = roundUsdt(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        '조정 금액은 0보다 커야 합니다.',
+      );
+    }
+
+    const res = await this.userLock.withLock(userId, async () => {
+      const preLiq = await settleUserLiquidations(
+        this.prisma,
+        this.marketHub,
+        userId,
+        symbol,
+      );
+      try {
+        const updated = await this.prisma.$transaction(async (tx) => {
+          const pos = await tx.position.findUnique({
+            where: { userId_symbol: { userId, symbol } },
+          });
+          if (!pos) {
+            throw new AppError(
+              404,
+              'NOT_FOUND',
+              '보유 중인 포지션이 없습니다.',
+            );
+          }
+          if (pos.marginMode !== 'ISOLATED') {
+            throw new AppError(
+              400,
+              'INVALID_ORDER',
+              '격리(ISOLATED) 포지션에서만 증거금을 추가하거나 제거할 수 있습니다.',
+            );
+          }
+
+          const snap = await buildUserSnapshotTx(tx, this.marketHub, userId);
+          let nextIsoMargin: number;
+
+          if (input.action === 'ADD') {
+            const maxAddable = calculateMaxAddableIsolatedMargin({
+              availableBalance: snap.account.availableBalance,
+              walletBalance: snap.user.walletBalance,
+              isolatedUsed: snap.account.isolatedUsed,
+            });
+            if (amount > maxAddable + 1e-9) {
+              throw new AppError(
+                400,
+                'INSUFFICIENT_MARGIN',
+                '가용 증거금이 부족해 격리 증거금을 추가할 수 없습니다.',
+              );
+            }
+            nextIsoMargin = roundUsdt(pos.isolatedMargin + amount);
+          } else {
+            const markPrice = this.marketHub.getMarkPrice(symbol);
+            const maxRemovable = calculateMaxRemovableIsolatedMargin({
+              symbol,
+              side: pos.side as PositionSide,
+              entryPrice: pos.entryPrice,
+              markPrice,
+              quantity: pos.quantity,
+              leverage: pos.leverage,
+              isolatedMargin: pos.isolatedMargin,
+            });
+            if (amount > maxRemovable + 1e-9) {
+              throw new AppError(
+                400,
+                'INSUFFICIENT_MARGIN',
+                '제거 가능한 격리 증거금 한도를 초과했습니다.',
+              );
+            }
+            nextIsoMargin = roundUsdt(pos.isolatedMargin - amount);
+          }
+
+          await tx.position.update({
+            where: { id: pos.id },
+            data: { isolatedMargin: nextIsoMargin },
+          });
+
+          const updatedSnap = await buildUserSnapshotTx(
+            tx,
+            this.marketHub,
+            userId,
+          );
+          const enriched = updatedSnap.positions.find(
+            (p) => p.symbol === symbol,
+          );
+          if (!enriched) {
+            throw new AppError(404, 'NOT_FOUND', '포지션을 찾을 수 없습니다.');
+          }
+          return { position: enriched, snap: updatedSnap };
+        });
+
+        return {
+          error: null as unknown,
+          response: {
+            position: updated.position,
+            account: updated.snap.account,
+          } satisfies AdjustPositionMarginResponse,
+          snapshot: {
+            account: updated.snap.account,
+            positions: updated.snap.positions,
+            openOrders: updated.snap.openOrders,
+          },
+          events: preLiq.events,
+        };
+      } catch (err) {
+        return {
+          error: err,
+          response: null,
+          snapshot: preLiq.snapshot,
+          events: preLiq.events,
+        };
+      }
+    });
+
+    if (res.snapshot) {
+      this.notifier?.notifyAccountUpdate(userId, res.snapshot);
+    }
+    for (const ev of res.events) {
+      this.notifier?.notifyUserEvent(userId, ev);
+    }
+    if (res.error !== null) {
+      throw res.error;
+    }
+
+    return res.response!;
   }
 }

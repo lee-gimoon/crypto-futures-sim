@@ -64,6 +64,15 @@ export interface FundingAllocationResult {
   isolatedMarginAfter: number;
 }
 
+export interface LeverageAdjustmentPlan {
+  nextIsolatedMargin: number;
+  isolatedMarginDelta: number;
+  crossInitialMarginDelta: number;
+  orderLockedMarginDelta: number;
+  totalMarginDelta: number;
+  estimatedLiquidationPrice: number | null;
+}
+
 function decimalsFromStep(step: number): number {
   const str = step.toString();
   const dot = str.indexOf('.');
@@ -247,6 +256,168 @@ export function allocateFundingPayment(
     walletBalanceAfter,
     isolatedMarginDelta,
     isolatedMarginAfter,
+  };
+}
+
+/**
+ * Maximum USDT that can be added to an isolated position's margin without
+ * exceeding either availableBalance or crossWalletBalance (walletBalance - isolatedUsed).
+ */
+export function calculateMaxAddableIsolatedMargin(params: {
+  availableBalance: number;
+  walletBalance: number;
+  isolatedUsed: number;
+}): number {
+  if (
+    !Number.isFinite(params.availableBalance) ||
+    !Number.isFinite(params.walletBalance) ||
+    !Number.isFinite(params.isolatedUsed)
+  ) {
+    return 0;
+  }
+  const crossWalletCap = Math.max(
+    0,
+    roundUsdt(params.walletBalance - params.isolatedUsed),
+  );
+  const avail = Math.max(0, roundUsdt(params.availableBalance));
+  return roundUsdt(Math.min(avail, crossWalletCap));
+}
+
+/**
+ * Binance standard maximum removable margin for an ISOLATED position:
+ * Only excess above max(requiredInitialMargin, maintenanceMargin) can be withdrawn,
+ * and unrealized losses reduce withdrawable amount (unrealized profit cannot be withdrawn).
+ */
+export function calculateMaxRemovableIsolatedMargin(params: {
+  symbol: SymbolCode;
+  side: PositionSide;
+  entryPrice: number;
+  markPrice: number;
+  quantity: number;
+  leverage: number;
+  isolatedMargin: number;
+}): number {
+  if (
+    !Number.isFinite(params.entryPrice) ||
+    !Number.isFinite(params.markPrice) ||
+    !Number.isFinite(params.quantity) ||
+    !Number.isFinite(params.leverage) ||
+    !Number.isFinite(params.isolatedMargin) ||
+    params.entryPrice <= 0 ||
+    params.markPrice <= 0 ||
+    params.quantity <= 0 ||
+    params.leverage <= 0 ||
+    params.isolatedMargin <= 0
+  ) {
+    return 0;
+  }
+  const requiredIM = calculateInitialMargin(
+    params.entryPrice,
+    params.quantity,
+    params.leverage,
+  );
+  const mm = calculateMaintenanceMargin(
+    params.symbol,
+    params.markPrice,
+    params.quantity,
+  );
+  const floorMargin = Math.max(requiredIM, mm);
+  const uPnL = calculateUnrealizedPnl(
+    params.side,
+    params.entryPrice,
+    params.markPrice,
+    params.quantity,
+  );
+  const excessOverFloor = params.isolatedMargin - floorMargin;
+  const equityOverFloor = params.isolatedMargin + uPnL - floorMargin;
+  return roundUsdt(Math.max(0, Math.min(excessOverFloor, equityOverFloor)));
+}
+
+/**
+ * Plans margin and open-order locked-margin adjustments for changing symbol leverage:
+ * - ISOLATED: lowering leverage adds shortfall to isolatedMargin; raising preserves isolatedMargin.
+ * - CROSS: recalculates crossInitialMargin delta.
+ * - Open LIMIT orders on symbol: recalculates lockedMargin at nextLeverage.
+ */
+export function planLeverageAdjustment(params: {
+  position: {
+    symbol: SymbolCode;
+    side: PositionSide;
+    marginMode: MarginMode;
+    leverage: number;
+    quantity: number;
+    entryPrice: number;
+    isolatedMargin: number;
+  } | null;
+  openLimitOrders: Array<{
+    price: number;
+    quantity: number;
+    reduceOnly: boolean;
+    lockedMargin: number;
+  }>;
+  nextLeverage: number;
+}): LeverageAdjustmentPlan {
+  const { position, openLimitOrders, nextLeverage } = params;
+  let nextIsolatedMargin = 0;
+  let isolatedMarginDelta = 0;
+  let crossInitialMarginDelta = 0;
+  let estimatedLiquidationPrice: number | null = null;
+
+  if (position && nextLeverage > 0) {
+    const newRequiredIM = calculateInitialMargin(
+      position.entryPrice,
+      position.quantity,
+      nextLeverage,
+    );
+    if (position.marginMode === 'ISOLATED') {
+      isolatedMarginDelta =
+        newRequiredIM > position.isolatedMargin
+          ? roundUsdt(newRequiredIM - position.isolatedMargin)
+          : 0;
+      nextIsolatedMargin = roundUsdt(
+        position.isolatedMargin + isolatedMarginDelta,
+      );
+      estimatedLiquidationPrice = calculateIsolatedLiquidationPrice(
+        position.symbol,
+        position.side,
+        position.entryPrice,
+        position.quantity,
+        nextIsolatedMargin,
+      );
+    } else {
+      const oldCrossIM = calculateInitialMargin(
+        position.entryPrice,
+        position.quantity,
+        position.leverage,
+      );
+      crossInitialMarginDelta = roundUsdt(newRequiredIM - oldCrossIM);
+    }
+  }
+
+  let orderLockedMarginDelta = 0;
+  for (const ord of openLimitOrders) {
+    const nextLocked = calculateOrderLockedMargin(
+      ord.price,
+      ord.quantity,
+      nextLeverage,
+      ord.reduceOnly,
+    );
+    orderLockedMarginDelta = roundUsdt(
+      orderLockedMarginDelta + (nextLocked - ord.lockedMargin),
+    );
+  }
+
+  const totalMarginDelta = roundUsdt(
+    isolatedMarginDelta + crossInitialMarginDelta + orderLockedMarginDelta,
+  );
+
+  return {
+    nextIsolatedMargin,
+    isolatedMarginDelta,
+    crossInitialMarginDelta,
+    orderLockedMarginDelta,
+    totalMarginDelta,
+    estimatedLiquidationPrice,
   };
 }
 
