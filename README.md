@@ -123,7 +123,7 @@ npm run dev
 
 ## AI 에이전트 개발 하네스 아키텍처 (Harness Engineering)
 
-이 프로젝트는 AI 코딩 에이전트의 구현 속도를 활용하되, **소프트 가드레일(설계·규칙·런북)**과 **하드 가드레일(정적 치팅 감사·커밋 훅·자동 테스트·CI·코드 오너)**로 구성된 프로젝트 하네스로 코드 품질과 회귀 안정성을 통제합니다.
+이 프로젝트는 AI 코딩 에이전트의 구현 속도를 활용하되, **소프트 가드레일(설계·규칙·런북)**과 **하드 가드레일(정적 치팅 감사·커밋 훅·자동 테스트·CI·코드 오너)**로 구성된 프로젝트 하네스로 코드 품질과 회귀 안정성을 통제합니다. *(6대 영역별 상세 현황 · 자동화 경계 · 추후 로드맵: [docs/HARNESS.md](./docs/HARNESS.md))*
 
 ![AI 에이전트 개발 하네스 아키텍처](./docs/harness-architecture.svg)
 
@@ -157,6 +157,7 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 ## 관련 문서
 
 - [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
+- [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
 - [TESTING.md](./TESTING.md) — 전체 테스트 목록(32개 파일 · 237개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
