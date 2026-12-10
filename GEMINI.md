@@ -52,4 +52,5 @@
 ## 5. Git 운영 규칙
 - 마일스톤(초기 세팅, 설계 확정, 공통 뼈대, 기능 구현, 검증 완료) 단위로 의미 있는 커밋을 남긴다.
 - 동작하지 않거나 빌드·회귀 테스트가 깨진 상태의 코드는 메인 브랜치에 커밋하지 않는다.
+- **하네스 파일 보호 규칙**: 검증·훅·CI·린트·타입·커버리지 설정(`.githooks/`, `.github/workflows/`, `.github/CODEOWNERS`, `eslint.config.mjs`, `tsconfig.base.json`, `tsconfig.e2e.json`, `playwright.config.ts`, `vitest.config.ts`, `scripts/audit-guardrails.mjs`, `scripts/run-regression.mjs`, `scripts/install-hooks.mjs`, `scripts/start-e2e-server.mjs`)은 사용자의 명시적 요청 없이 임의로 수정하지 않으며, 에이전트가 임의로 `git commit --no-verify`나 `ALLOW_HARNESS_EDIT=1`을 사용해 게이트를 우회하지 않는다.
 - 병렬 개발(`/teamwork`) 시 워커별 배타적 소유 경로(`SPEC.md` 섹션 8)를 준수한다.

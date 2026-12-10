@@ -121,17 +121,43 @@ npm run dev
 
 ---
 
+## AI 에이전트 개발 하네스 아키텍처 (Harness Engineering)
+
+이 프로젝트는 AI 코딩 에이전트의 구현 속도를 활용하되, **소프트 가드레일(설계·규칙·런북)**과 **하드 가드레일(정적 치팅 감사·커밋 훅·자동 테스트·CI·코드 오너)**로 구성된 프로젝트 하네스로 코드 품질과 회귀 안정성을 통제합니다.
+
+```mermaid
+flowchart TB
+    subgraph L3["③ 프로젝트 하네스 (Repository Harness — 이 레포의 통제 계층)"]
+        direction TB
+        Soft["소프트 가드레일<br/>GEMINI.md · SPEC.md<br/>SKILL.md · TESTING.md<br/>REVIEW_GUIDE.md"]
+        Hard["하드 가드레일<br/>audit-guardrails · ESLint/TS<br/>pre-commit · CODEOWNERS<br/>Vitest(PBT·커버리지)<br/>Playwright E2E · GitHub CI"]
+        subgraph L2["② 범용 에이전트 하네스 (AI 코딩 에이전트 런타임)"]
+            direction TB
+            Tools["파일·터미널·브라우저 도구<br/>샌드박스 · 실행 루프<br/>서브에이전트"]
+            subgraph L1["① AI 모델 (LLM)"]
+                Brain["코드 생성 · 디버깅<br/>도구 호출 판단"]
+            end
+        end
+    end
+    Soft ~~~ Hard
+    Hard -->|"규칙 주입 · 검증 게이트<br/>치팅/하네스 변조 차단"| L2
+    Tools ~~~ L1
+```
+
+---
+
 ## 검증 및 테스트 스크립트
 
 ```bash
-npm run audit:guardrails # 억제 주석·any·테스트 변조 감사
-npm run lint             # ESLint 전체 검사
-npm run typecheck        # shared 선행 빌드 + server / web / e2e TypeScript 타입 체크
-npm run build            # 전체 프로덕션 빌드 (shared / server / web)
-npm test                 # shared 선행 빌드 + Vitest 단위·속성·컴포넌트·통합 회귀 테스트
-npm run test:coverage    # shared 선행 빌드 + Vitest 전체 테스트 + V8 커버리지 임계치 검증
-npm run test:e2e         # shared 선행 빌드 + Playwright Chromium E2E 테스트 (격리 포트 4001/5174, MARKET_MODE=mock)
-npm run test:regression  # 가드레일 + db:generate + lint + typecheck + build + test:coverage + 프로덕션 빌드 E2E 일괄 실행
+npm run audit:guardrails        # 억제 주석·any·테스트 변조 감사
+npm run audit:guardrails:strict # 억제 주석·any·테스트 변조 + 하네스 보호 파일 변경 엄격 감사
+npm run lint                    # ESLint 전체 검사
+npm run typecheck               # shared 선행 빌드 + server / web / e2e TypeScript 타입 체크
+npm run build                   # 전체 프로덕션 빌드 (shared / server / web)
+npm test                        # shared 선행 빌드 + Vitest 단위·속성·컴포넌트·통합 회귀 테스트
+npm run test:coverage           # shared 선행 빌드 + Vitest 전체 테스트 + V8 커버리지 임계치 검증
+npm run test:e2e                # shared 선행 빌드 + Playwright Chromium E2E 테스트 (격리 포트 4001/5174, MARKET_MODE=mock)
+npm run test:regression         # 가드레일 + db:generate + lint + typecheck + build + test:coverage + 프로덕션 빌드 E2E 일괄 실행
 ```
 
 ### Playwright E2E 실행 참고
@@ -148,6 +174,7 @@ npm run test:regression  # 가드레일 + db:generate + lint + typecheck + build
 ## 관련 문서
 
 - [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
-- [TESTING.md](./TESTING.md) — 전체 테스트 목록(22개 파일 · 134개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
-- [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 및 검증 게이트
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(32개 파일 · 237개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
+- [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
+- [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북

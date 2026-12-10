@@ -10,8 +10,13 @@ if [ -n "$STAGED_FILES" ]; then
   fi
 fi
 
-echo "[pre-commit] Running guardrail audit on staged diff..."
-node scripts/audit-guardrails.mjs --staged
+if [ "${ALLOW_HARNESS_EDIT:-0}" = "1" ]; then
+  echo "[pre-commit] ALLOW_HARNESS_EDIT=1 set — running guardrail audit without harness lock..."
+  node scripts/audit-guardrails.mjs --staged
+else
+  echo "[pre-commit] Running guardrail audit on staged diff (harness protection enabled)..."
+  node scripts/audit-guardrails.mjs --staged --protect-harness
+fi
 
 echo "[pre-commit] Running ESLint..."
 npm run lint

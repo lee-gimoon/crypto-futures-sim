@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - '**/*.md'
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths-ignore:
       - '**/*.md'
 
@@ -37,7 +38,16 @@ jobs:
 
       - name: PR diff guardrail audit
         if: github.event_name == 'pull_request'
-        run: node scripts/audit-guardrails.mjs --diff ${{ github.event.pull_request.base.sha }}
+        env:
+          HAS_HARNESS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'harness-change') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$HAS_HARNESS_LABEL" = "true" ]; then
+            echo "[ci] 'harness-change' label detected — allowing reviewed harness edits."
+            node scripts/audit-guardrails.mjs --diff "$BASE_SHA"
+          else
+            node scripts/audit-guardrails.mjs --diff "$BASE_SHA" --protect-harness
+          fi
 
       - name: Generate Prisma client
         run: npm run db:generate

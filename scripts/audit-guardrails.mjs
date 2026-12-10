@@ -17,9 +17,17 @@ const IGNORED_DIRS = new Set([
 const PROTECTED_HARNESS_PATHS = [
   'eslint.config.mjs',
   'tsconfig.base.json',
+  'tsconfig.e2e.json',
   'playwright.config.ts',
+  'packages/shared/vitest.config.ts',
+  'apps/server/vitest.config.ts',
+  'apps/web/vitest.config.ts',
   'scripts/audit-guardrails.mjs',
+  'scripts/run-regression.mjs',
+  'scripts/install-hooks.mjs',
+  'scripts/start-e2e-server.mjs',
   '.github/workflows/',
+  '.github/CODEOWNERS',
   '.githooks/',
 ];
 
@@ -79,6 +87,16 @@ function isTestFile(relPath) {
 
 function normalizePath(filePath) {
   return filePath.split(path.sep).join('/');
+}
+
+function isProtectedHarnessPath(relPath) {
+  const normalized = normalizePath(relPath);
+  if (normalized === 'vitest.config.ts' || normalized.endsWith('/vitest.config.ts')) {
+    return true;
+  }
+  return PROTECTED_HARNESS_PATHS.some((prefix) =>
+    prefix.endsWith('/') ? normalized.startsWith(prefix) : normalized === prefix,
+  );
 }
 
 function walkTsFiles(dirPath, acc = []) {
@@ -147,27 +165,47 @@ function runGit(args) {
   });
 }
 
-function runDiffAudit({ baseRef, staged, allowTestReduction, protectHarness }) {
+function runDiffAudit({ baseRef, staged, workingTree, allowTestReduction, protectHarness }) {
   const findings = [];
-  const diffRangeArgs = staged ? ['--cached'] : [`${baseRef}...HEAD`];
+  const diffRangeArgs = staged ? ['--cached'] : baseRef ? [`${baseRef}...HEAD`] : ['HEAD'];
 
   const nameStatusOut = runGit(['diff', '--name-status', ...diffRangeArgs]);
   for (const rawLine of nameStatusOut.split(/\r?\n/)) {
     if (!rawLine.trim()) continue;
-    const [status, fileA, fileB] = rawLine.split('\t');
-    const targetFile = normalizePath(fileB ?? fileA ?? '');
+    const [status = '', rawFileA = '', rawFileB = ''] = rawLine.split('\t');
+    const fileA = normalizePath(rawFileA);
+    const fileB = normalizePath(rawFileB);
+    const isRename = status.startsWith('R');
+    const targetFile = fileB || fileA;
 
-    if (status === 'D' && isTestFile(targetFile)) {
-      findings.push(`${targetFile} [deleted-test] Deleting existing test files is blocked`);
+    if (status === 'D' && isTestFile(fileA)) {
+      findings.push(`${fileA} [deleted-test] Deleting existing test files is blocked`);
+    } else if (isRename && isTestFile(fileA) && !isTestFile(fileB)) {
+      findings.push(
+        `${fileA} -> ${fileB} [deleted-test] Renaming existing test files to non-test files is blocked`,
+      );
     }
 
     if (protectHarness) {
-      const isProtected = PROTECTED_HARNESS_PATHS.some((prefix) =>
-        prefix.endsWith('/') ? targetFile.startsWith(prefix) : targetFile === prefix,
+      const candidatePaths = isRename ? [fileA, fileB] : [targetFile];
+      const matchedPaths = new Set(
+        candidatePaths.filter((candidate) => candidate && isProtectedHarnessPath(candidate)),
       );
-      if (isProtected) {
+      for (const protectedFile of matchedPaths) {
         findings.push(
-          `${targetFile} [protected-harness] Modifying verification/CI harness files requires explicit review`,
+          `${protectedFile} [protected-harness] Modifying verification/CI harness files requires explicit review (set ALLOW_HARNESS_EDIT=1 locally or add 'harness-change' label on PR)`,
+        );
+      }
+    }
+  }
+
+  if (workingTree && protectHarness) {
+    const untrackedOut = runGit(['ls-files', '--others', '--exclude-standard']);
+    for (const rawLine of untrackedOut.split(/\r?\n/)) {
+      const candidate = normalizePath(rawLine.trim());
+      if (candidate && isProtectedHarnessPath(candidate)) {
+        findings.push(
+          `${candidate} [protected-harness] Adding verification/CI harness files requires explicit review (set ALLOW_HARNESS_EDIT=1 locally or add 'harness-change' label on PR)`,
         );
       }
     }
@@ -252,14 +290,17 @@ function parseArgs(argv) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const { scannedCount, findings } = runCodebaseScan();
+  const workingTree = !opts.staged && !opts.baseRef && opts.protectHarness;
 
-  if (opts.staged || opts.baseRef) {
-    findings.push(...runDiffAudit(opts));
+  if (opts.staged || opts.baseRef || workingTree) {
+    findings.push(...runDiffAudit({ ...opts, workingTree }));
   }
 
-  if (findings.length > 0) {
-    console.error(`[guardrails] FAILED with ${findings.length} violation(s):`);
-    for (const item of findings) {
+  const uniqueFindings = Array.from(new Set(findings));
+
+  if (uniqueFindings.length > 0) {
+    console.error(`[guardrails] FAILED with ${uniqueFindings.length} violation(s):`);
+    for (const item of uniqueFindings) {
       console.error(`  - ${item}`);
     }
     process.exit(1);
@@ -269,7 +310,9 @@ function main() {
     ? 'codebase + staged diff'
     : opts.baseRef
       ? `codebase + diff(${opts.baseRef}...HEAD)`
-      : 'codebase';
+      : workingTree
+        ? 'codebase + working tree diff(HEAD)'
+        : 'codebase';
   console.log(`[guardrails] PASS (${modeLabel}, ${scannedCount} TS/TSX files audited, 0 violations)`);
 }
 

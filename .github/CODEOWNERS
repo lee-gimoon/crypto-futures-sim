@@ -1,0 +1,16 @@
+# Protected verification, lint, typecheck, hook, and CI harness files.
+# Enable "Require review from Code Owners" in GitHub Branch Protection / Rulesets
+# so harness changes require explicit owner approval before merge.
+
+/.githooks/ @lee-gimoon
+/.github/workflows/ @lee-gimoon
+/.github/CODEOWNERS @lee-gimoon
+/eslint.config.mjs @lee-gimoon
+/tsconfig.base.json @lee-gimoon
+/tsconfig.e2e.json @lee-gimoon
+/playwright.config.ts @lee-gimoon
+vitest.config.ts @lee-gimoon
+/scripts/audit-guardrails.mjs @lee-gimoon
+/scripts/run-regression.mjs @lee-gimoon
+/scripts/install-hooks.mjs @lee-gimoon
+/scripts/start-e2e-server.mjs @lee-gimoon
