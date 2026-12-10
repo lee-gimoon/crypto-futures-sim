@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 560" width="820" height="560" role="img" aria-label="AI 에이전트 개발 하네스 아키텍처">
+  <defs>
+    <style>
+      .title-3 { font: 700 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #1e293b; }
+      .title-2 { font: 700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #1e40af; }
+      .title-1 { font: 700 13.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #5b21b6; }
+      .card-title { font: 700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #0f172a; }
+      .card-sub { font: 500 12.5px 'SFMono-Regular', Consolas, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .pill-text { font: 600 12.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #334155; }
+      .body-text { font: 500 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Malgun Gothic', sans-serif; fill: #1e293b; }
+    </style>
+    <clipPath id="clip-soft">
+      <rect x="52" y="80" width="340" height="122" rx="8" />
+    </clipPath>
+    <clipPath id="clip-hard">
+      <rect x="428" y="80" width="340" height="122" rx="8" />
+    </clipPath>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background (crisp in both GitHub Light and Dark themes) -->
+  <rect x="1" y="1" width="818" height="558" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- Layer 3: Project Harness (Outer container) -->
+  <rect x="20" y="20" width="780" height="520" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.8" />
+  <path d="M 20 32 Q 20 20 32 20 L 788 20 Q 800 20 800 32 L 800 58 L 20 58 Z" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.5" />
+  <text x="40" y="44" class="title-3">③ 프로젝트 하네스 (Repository Harness — 이 레포의 통제 계층)</text>
+
+  <!-- Soft Guardrails Card (Left) -->
+  <rect x="52" y="80" width="340" height="122" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
+  <rect x="52" y="80" width="340" height="5" fill="#0ea5e9" clip-path="url(#clip-soft)" />
+  <text x="222" y="110" text-anchor="middle" class="card-title">소프트 가드레일 (규칙 · 설계 · 런북)</text>
+  <text x="222" y="136" text-anchor="middle" class="card-sub">GEMINI.md · SPEC.md</text>
+  <text x="222" y="158" text-anchor="middle" class="card-sub">SKILL.md · TESTING.md</text>
+  <text x="222" y="180" text-anchor="middle" class="card-sub">REVIEW_GUIDE.md</text>
+
+  <!-- Hard Guardrails Card (Right) -->
+  <rect x="428" y="80" width="340" height="122" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
+  <rect x="428" y="80" width="340" height="5" fill="#10b981" clip-path="url(#clip-hard)" />
+  <text x="598" y="110" text-anchor="middle" class="card-title">하드 가드레일 (자동 감사 · 테스트 · CI)</text>
+  <text x="598" y="136" text-anchor="middle" class="card-sub">audit-guardrails · pre-commit · CODEOWNERS</text>
+  <text x="598" y="158" text-anchor="middle" class="card-sub">ESLint · TypeScript strict · Vitest (PBT · V8)</text>
+  <text x="598" y="180" text-anchor="middle" class="card-sub">Playwright E2E · GitHub Actions CI</text>
+
+  <!-- Symmetrical Merge Lines -> Single Centered Arrow to Layer 2 -->
+  <path d="M 222 202 L 222 224 L 598 224 L 598 202" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round" />
+  <line x1="410" y1="224" x2="410" y2="287" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)" />
+
+  <!-- Centered Label Pill on the Merged Arrow -->
+  <rect x="242" y="236" width="336" height="30" rx="15" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+  <text x="410" y="255.5" text-anchor="middle" class="pill-text">규칙 주입 · 자동 검증 게이트 · 치팅/변조 차단</text>
+
+  <!-- Layer 2: Agent Runtime Harness -->
+  <rect x="64" y="294" width="692" height="222" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6" />
+  <path d="M 64 304 Q 64 294 74 294 L 746 294 Q 756 294 756 304 L 756 328 L 64 328 Z" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.4" />
+  <text x="84" y="316" class="title-2">② 범용 에이전트 하네스 (Antigravity · AI 코딩 에이전트 런타임)</text>
+
+  <!-- Runtime Tools Bar -->
+  <rect x="96" y="346" width="628" height="44" rx="7" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.3" />
+  <text x="410" y="373" text-anchor="middle" class="body-text">파일 · 터미널 · 브라우저 도구  |  샌드박스 격리  |  실행·수정 루프  |  서브에이전트</text>
+
+  <!-- Layer 1: AI Model (LLM) -->
+  <rect x="136" y="408" width="548" height="90" rx="8" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5" />
+  <path d="M 136 416 Q 136 408 144 408 L 676 408 Q 684 408 684 416 L 684 438 L 136 438 Z" fill="#ede9fe" stroke="#c4b5fd" stroke-width="1.3" />
+  <text x="154" y="428" class="title-1">① AI 모델 (LLM · Neon Extra High)</text>
+  <rect x="168" y="450" width="484" height="36" rx="6" fill="#ffffff" stroke="#ddd6fe" stroke-width="1.2" />
+  <text x="410" y="473" text-anchor="middle" class="body-text">코드 생성 · 디버깅 · 테스트 분석 · 도구 호출 판단</text>
+</svg>

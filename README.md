@@ -125,24 +125,7 @@ npm run dev
 
 이 프로젝트는 AI 코딩 에이전트의 구현 속도를 활용하되, **소프트 가드레일(설계·규칙·런북)**과 **하드 가드레일(정적 치팅 감사·커밋 훅·자동 테스트·CI·코드 오너)**로 구성된 프로젝트 하네스로 코드 품질과 회귀 안정성을 통제합니다.
 
-```mermaid
-flowchart TB
-    subgraph L3["③ 프로젝트 하네스 (Repository Harness — 이 레포의 통제 계층)"]
-        direction TB
-        Soft["소프트 가드레일<br/>GEMINI.md · SPEC.md<br/>SKILL.md · TESTING.md<br/>REVIEW_GUIDE.md"]
-        Hard["하드 가드레일<br/>audit-guardrails · ESLint/TS<br/>pre-commit · CODEOWNERS<br/>Vitest(PBT·커버리지)<br/>Playwright E2E · GitHub CI"]
-        subgraph L2["② 범용 에이전트 하네스 (AI 코딩 에이전트 런타임)"]
-            direction TB
-            Tools["파일·터미널·브라우저 도구<br/>샌드박스 · 실행 루프<br/>서브에이전트"]
-            subgraph L1["① AI 모델 (LLM)"]
-                Brain["코드 생성 · 디버깅<br/>도구 호출 판단"]
-            end
-        end
-    end
-    Soft ~~~ Hard
-    Hard -->|"규칙 주입 · 검증 게이트<br/>치팅/하네스 변조 차단"| L2
-    Tools ~~~ L1
-```
+![AI 에이전트 개발 하네스 아키텍처](./docs/harness-architecture.svg)
 
 ---
 
