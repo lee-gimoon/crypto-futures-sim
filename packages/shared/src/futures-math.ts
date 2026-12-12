@@ -81,7 +81,9 @@ function decimalsFromStep(step: number): number {
 
 export function roundToDecimals(value: number, decimals: number): number {
   const factor = 10 ** decimals;
-  return Math.round((value + Number.EPSILON) * factor) / factor;
+  const absRounded = Math.round((Math.abs(value) + Number.EPSILON) * factor) / factor;
+  if (absRounded === 0) return 0;
+  return value < 0 ? -absRounded : absRounded;
 }
 
 export function roundToStep(value: number, step: number): number {

@@ -26,6 +26,8 @@ import {
   planLeverageAdjustment,
   roundPrice,
   roundQuantity,
+  roundToDecimals,
+  roundUsdt,
   validateTpSlPrices,
 } from '../index.js';
 
@@ -40,6 +42,32 @@ describe('packages/shared futures-math exhaustive unit tests', () => {
       expect(floorQuantity('BTCUSDT', 0.1239)).toBe(0.123);
       expect(floorQuantity('ETHUSDT', 1.239)).toBe(1.23);
       expect(floorQuantity('SOLUSDT', 12.99)).toBe(12.9);
+    });
+
+    it('rounds positive and negative halfway values symmetrically without producing -0', () => {
+      expect(roundToDecimals(1.5, 0)).toBe(2);
+      expect(roundToDecimals(-1.5, 0)).toBe(-2);
+      expect(roundToDecimals(1.005, 2)).toBe(1.01);
+      expect(roundToDecimals(-1.005, 2)).toBe(-1.01);
+      expect(roundUsdt(0.0000005)).toBe(0.000001);
+      expect(roundUsdt(-0.0000005)).toBe(-0.000001);
+      expect(Object.is(roundToDecimals(-1e-12, 6), 0)).toBe(true);
+      expect(Object.is(roundUsdt(-0), 0)).toBe(true);
+
+      // Exact CI fast-check counterexample (seed: -1288511181) where raw uPnL lands on .5 micro-USDT
+      const entry = 2.947903250009404;
+      const mark = 166279.9140719751;
+      const qty = 99.99999999999996;
+      const longPnl = calculateUnrealizedPnl('LONG', entry, mark, qty);
+      const shortPnl = calculateUnrealizedPnl('SHORT', entry, mark, qty);
+      expect(longPnl).toBe(16627696.616873);
+      expect(shortPnl).toBe(-16627696.616873);
+      expect(longPnl + shortPnl).toBe(0);
+
+      // Funding fee symmetry on exact .5 micro-USDT boundary
+      const longFunding = calculateFundingFee('LONG', 100.000005, 1, 0.1);
+      const shortFunding = calculateFundingFee('SHORT', 100.000005, 1, 0.1);
+      expect(longFunding + shortFunding).toBe(0);
     });
   });
 
