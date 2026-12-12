@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
+import { writeRegressionReceipt } from './regression-fingerprint.mjs';
 
 const isWin = process.platform === 'win32';
 const skipE2e = process.argv.includes('--skip-e2e');
@@ -68,3 +69,12 @@ for (const step of steps) {
 
 const totalSec = ((Date.now() - totalStart) / 1000).toFixed(1);
 console.log(`\n[regression] ALL ${steps.length} GATES PASSED in ${totalSec}s`);
+
+if (!skipE2e) {
+  const stamped = writeRegressionReceipt(process.cwd());
+  if (stamped?.written) {
+    console.log(
+      `[regression] Saved verification receipt (#${stamped.shortFingerprint}, ${stamped.relevantFiles.length} file(s))`,
+    );
+  }
+}

@@ -32,22 +32,19 @@
 - **모노레포 의존성 일관성**: `apps/web`의 `vite` 메이저 버전은 루트 `vitest`가 해석하는 `vite` 버전과 일치시켜 중복 설치로 인한 `TS2769` 플러그인 타입 충돌을 방지한다.
 
 ## 4. 시점별 테스트 & 회귀 검증 규칙 (Verification Gate)
-작업 완료 보고·커밋 전 아래 시점별 검증이 **에러 0건**으로 통과해야 한다:
-1. **모든 코드 변경 / 마일스톤 완료 시 (필수)**:
-   - 린트: `npm run lint`
-   - 타입 체크: `npm run typecheck`
-   - 프로덕션 빌드: `npm run build`
-   - 단위·통합 회귀 테스트: `npm test`
-2. **기능 통합(STEP 4 완료) / 주요 UI·라우트·주문 흐름 변경 / 릴리즈 전 (필수)**:
-   - E2E 전수·회귀 테스트: `npm run test:e2e` (Playwright Chromium, `MARKET_MODE=mock` 결정적 환경)
-   - 통합 회귀 게이트: `npm run test:regression` (`npm test` + `npm run test:e2e`)
-3. **버그 수정 시 (회귀 방지 원칙 — 필수)**:
-   - 프로덕션 코드를 수정하기 전에 **해당 버그를 재현하는 실패 테스트(Vitest 또는 Playwright)**를 먼저 추가한다.
-   - 수정 후 신규 재현 테스트와 기존 전체 회귀 스위트가 0실패로 통과해야만 완료로 보고한다.
-4. **시각·실데이터 최종 검수 (STEP 5)**:
-   - `/browser`로 `MARKET_MODE=auto`(실제 Binance Futures 실시간 피드) 상태에서 화면 레이아웃, 차트 수평선(진입가·청산가·TP/SL), Console/Network 0에러를 직접 검증한다.
+코드 변경 후 완료 보고·커밋·푸시는 아래 **실제 작업 순서(4단계)**를 따라 **에러 0건**으로 검증한다:
+1. **1단계 · 로컬 회귀 검증 (구현 직후 · 완료 보고 및 커밋 전 필수 — `.agents/hooks.json` `Stop` 훅 자동 강제)**:
+   - 작업 중 빠른 확인은 `npm run lint`, `npm run typecheck`, `npm run build`, `npm test`로 수행할 수 있으나, 코드(비-`.md`) 변경 완료 보고 전에는 `npm run test:regression`(Guardrail Audit → Prisma Generate → ESLint → Typecheck → Build → Vitest+V8 커버리지 → 프로덕션 빌드 Playwright E2E 7단계 일괄 게이트)을 0에러로 통과시켜 최신 통과 영수증을 발급해야 한다.
+   - **기계적 강제**: `.agents/hooks.json`의 `Stop` 훅(`scripts/stop-regression-gate.mjs`)이 코드 변경분 지문과 통과 영수증을 1초 만에 대조해, 미통과 시 에이전트 종료를 차단(`{"decision":"continue"}`)한다.
+   - **버그 수정 시 (회귀 방지 원칙 — 필수)**: 프로덕션 코드를 수정하기 전에 **해당 버그를 재현하는 실패 테스트(Vitest 또는 Playwright)**를 먼저 추가하고, 수정 후 신규 재현 테스트와 기존 전체 회귀 스위트가 0실패로 통과해야만 완료로 보고한다.
+2. **2단계 · 실데이터 브라우저 시각 검수 (주요 UI·차트 변경 / 릴리즈 전, 커밋 전)**:
+   - `MARKET_MODE=auto`(실제 Binance Futures 실시간 피드, 포트 `4000`/`5173`) 상태에서 화면 레이아웃, 차트 수평선(진입가·청산가·TP/SL), Console/Network 0에러를 직접 검증한다.
+3. **3단계 · 커밋 직전 게이트 (`git commit` 시 자동 발동)**:
+   - `.githooks/pre-commit`이 staged diff 변조·테스트 약화·하네스 보호 파일 변경(`--staged --protect-harness`) + `lint` + `typecheck`를 최종 차단한다.
+4. **4단계 · 원격 클린 서버 검증 (`git push` / PR 시 자동 발동)**:
+   - `.github/workflows/ci.yml`이 클린 Linux(`ubuntu-latest`)에서 전체 정적 감사·PR diff 감사·빌드·Vitest 커버리지·프로덕션 빌드 Playwright E2E를 최종 재검증한다.
 5. **검증 결과 보고 원칙**:
-   - 완료 보고 시 단위·통합 회귀(`npm test`)와 브라우저 E2E(`npm run test:e2e`) 실행 여부를 명확히 구분해 보고한다. E2E를 실행하지 않았다면 미실행 사유를 명시한다.
+   - 완료 보고 시 단위·통합 회귀(`npm test` / `test:coverage`)와 브라우저 E2E(`npm run test:e2e` / `test:regression`) 실행 여부를 명확히 구분해 보고한다. E2E를 실행하지 않았다면 미실행 사유를 명시한다.
 
 ## 5. Git 운영 규칙
 - 마일스톤(초기 세팅, 설계 확정, 공통 뼈대, 기능 구현, 검증 완료) 단위로 의미 있는 커밋을 남긴다.
