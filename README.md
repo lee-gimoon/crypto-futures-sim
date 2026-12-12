@@ -158,7 +158,8 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 
 - [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
 - [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
-- [TESTING.md](./TESTING.md) — 전체 테스트 목록(32개 파일 · 237개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(33개 파일 · 243개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북
+- [.agents/skills/ship-pr/SKILL.md](./.agents/skills/ship-pr/SKILL.md) — 안전한 별도 브랜치 분기 · 커밋 · PR 생성 런북 (`ship-pr`)

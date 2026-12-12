@@ -1,0 +1,11 @@
+{
+  "regression-receipt-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/stop-regression-gate.mjs",
+        "timeout": 15
+      }
+    ]
+  }
+}

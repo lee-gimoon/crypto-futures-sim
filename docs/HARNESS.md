@@ -18,44 +18,50 @@
 
 | 영역 | 상태 | 현재 구현된 구성 요소 | 아직 미자동화 / 여지 |
 |---|---|---|---|
-| **1. 컨텍스트 · 절차** | ✅ 탄탄 | [`GEMINI.md`](../GEMINI.md), [`SPEC.md`](../SPEC.md), [`SKILL.md`](../.agents/skills/run-regression-e2e/SKILL.md), [`REVIEW_GUIDE.md`](../REVIEW_GUIDE.md), `packages/shared` 단일 계약 | UI·다이어그램 변경 시 스크린샷 자가 검수 스킬화 |
+| **1. 컨텍스트 · 절차** | ✅ 탄탄 | [`GEMINI.md`](../GEMINI.md), [`SPEC.md`](../SPEC.md), [`run-regression-e2e/SKILL.md`](../.agents/skills/run-regression-e2e/SKILL.md), [`ship-pr/SKILL.md`](../.agents/skills/ship-pr/SKILL.md), [`REVIEW_GUIDE.md`](../REVIEW_GUIDE.md), `packages/shared` 단일 계약 | UI·다이어그램 변경 시 스크린샷 자가 검수 스킬화 |
 | **2. 정적 · 아키텍처 가드레일** | ✅ 강함 | [`audit-guardrails.mjs`](../scripts/audit-guardrails.mjs)(`any`·우회주석·테스트 변조·하네스 보호), [`eslint.config.mjs`](../eslint.config.mjs), [`tsconfig.base.json`](../tsconfig.base.json), [`pre-commit`](../.githooks/pre-commit) | 포매터(Prettier) 강제, 파일 300줄·모듈 의존성 경계 린트 |
-| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 28파일·216케이스(`fast-check` PBT + V8 임계치), Playwright E2E 4파일·21케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
+| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 29파일·222케이스(`fast-check` PBT + V8 임계치), Playwright E2E 4파일·21케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
 | **4. 보안 · 권한 · 공급망** | 🟡 부분 구현 | [`.github/CODEOWNERS`](../.github/CODEOWNERS), `--protect-harness`, `JWT_SECRET` Fail-Fast, `/api/test/*` 3중 킬스위치 | GitHub 서버 측 Ruleset 강제, Secret Scanning(`gitleaks`), `npm audit` CI 게이트 |
 | **5. 시각 · 성능 · 접근성** | 🟡 기초 단계 | E2E 콘솔·네트워크·4xx/5xx 0에러 검사, 수동 `/browser` 실데이터(`MARKET_MODE=auto`) 검수 | Visual Regression 스냅샷 비교, Vite 번들 크기 예산(코드 스플리팅), Lighthouse CI |
 | **6. 배포 · 운영 · 관측성** | ⚪ 미도입 | 로컬 개발 + GitHub Actions CI 검증 단계 | PR 프리뷰 배포, 배포 후 스모크 테스트, 운영 에러 수집·자동 회귀 분석 |
 
 ---
 
-## 3. 기능 추가 요청 시 자동화 경계표
+## 3. 검증 4단계 순서 & 기능 추가 요청 시 자동화 경계표
 
-에이전트에게 별도 부가 지시 없이 **"OO 기능 추가해 줘"**라고만 요청했을 때의 실제 동작 구분입니다.
+실제 작업 순서 기준의 검증 4단계는 다음과 같습니다 *(상세 실행 절차: [`TESTING.md`](../TESTING.md))*:
+1. **1단계 · 로컬 전체 회귀** (`npm run test:regression`) — 구현 직후 커밋 전 7단계 Fail-Fast 검증
+2. **2단계 · 실데이터 브라우저 시각 검수** (`MARKET_MODE=auto`, 포트 `4000`/`5173`) — UI·차트 변경 시 커밋 전 눈검수
+3. **3단계 · 커밋 직전 게이트** ([`.githooks/pre-commit`](../.githooks/pre-commit)) — `git commit` 시 staged diff 변조·하네스 보호·린트·타입 자동 차단
+4. **4단계 · 원격 클린 서버 검증** ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) — `git push` / PR 시 클린 Linux에서 전체 빌드·Vitest·프로덕션 E2E 자동 재검증
+
+에이전트에게 별도 부가 지시 없이 **"OO 기능 추가해 줘"**라고만 요청했을 때의 현재 자동화 동작 구분입니다.
 
 ### ① 기계가 100% 자동 실행하는 것 *(하드 트리거)*
-> 현재 저장소에는 파일 저장마다 도는 IDE 훅은 없으며, **대화 시작 · 커밋 · 푸시/PR** 3개 시점에 기계적 자동화가 걸려 있습니다.
+> 현재 저장소는 **대화 시작 · 1단계 에이전트 턴 종료(`Stop` 훅) · 3단계 커밋 · 4단계 푸시/PR** 4개 시점에 기계적 자동화가 걸려 있습니다.
 
 - **대화 시작 시**: [`GEMINI.md`](../GEMINI.md)가 에이전트 규칙으로 자동 주입
-- **`git commit` 시** ([`.githooks/pre-commit`](../.githooks/pre-commit)):
+- **1단계 에이전트 턴 종료 시** ([`.agents/hooks.json`](../.agents/hooks.json) → [`scripts/stop-regression-gate.mjs`](../scripts/stop-regression-gate.mjs)):
+  - 비-`.md` 코드 변경이 감지되었는데 현재 변경분 지문과 일치하는 `npm run test:regression` 7단계 통과 영수증(`.git/antigravity-regression-receipt.json`)이 없으면 **1초 만에 `{"decision":"continue"}`를 반환해 종료를 차단**하고 전체 회귀 통과를 강제 *(단, 사용자 취소·에러 종료·최대 2회 강제 재시도 도달 시 무한루프 방지 통과)*
+- **3단계 `git commit` 시** ([`.githooks/pre-commit`](../.githooks/pre-commit)):
   1. `node scripts/audit-guardrails.mjs --staged --protect-harness` *(억제 주석·`any`·테스트 삭제/약화·하네스 보호 파일 변경 차단)*
   2. `npm run lint`
   3. `npm run typecheck`
   *(단, `.md` 문서만 수정한 커밋은 자동 스킵)*
-- **`git push` / PR 시** ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):
+- **4단계 `git push` / PR 시** ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):
   1. Job 1: `audit:guardrails` → PR diff 감사(`harness-change` 라벨 없으면 `--protect-harness` 차단) → `db:generate` → `lint` → `typecheck` → `build` → `test:coverage`
   2. Job 2 *(Job 1 통과 시)*: 프로덕션 빌드 대상 `Playwright E2E`
 
 ### ② 에이전트가 지침을 보고 스스로 실행하는 것 *(소프트 트리거)*
 - [`SPEC.md`](../SPEC.md) 및 `packages/shared` 계약·Zod·`UserLock`+`$transaction` 패턴 준수
 - 신규 기능 단위/통합 테스트 작성 *(버그 수정 시 실패 테스트 선행)*
-- 완료 보고 전 기본 검증 4종 실행: `npm run lint`, `npm run typecheck`, `npm run build`, `npm test`
-- 주요 UI·라우트·주문 흐름 변경 시 [`run-regression-e2e/SKILL.md`](../.agents/skills/run-regression-e2e/SKILL.md) 절차에 따라 `npm run test:e2e` 실행 *(미실행 시 사유 명시)*
+- 작업 중 빠른 검증(`lint`, `typecheck`, `test`) 및 1단계 완료 전 `npm run test:regression` 실행 *(빠뜨려도 ①의 `Stop` 훅이 자동 차단)*
 
 ### ③ 별도 요청 없이는 자동으로 안 하는 것 *(수동 트리거)*
-1. **`git commit` / `git push` / PR 생성**: 코드·테스트까지만 수행하며 커밋·푸시는 명시적 요청 시에만 실행 *(따라서 `pre-commit`과 CI는 커밋·푸시 시점에 발동)*
-2. **전체 7단계 회귀(`npm run test:regression`) / V8 커버리지(`test:coverage`) / Playwright E2E**: 단순·백엔드 소규모 변경에서는 `npm test`까지만 돌리고 E2E를 생략할 수 있음
-3. **실데이터 라이브 브라우저 시각 검수 (`MARKET_MODE=auto` + `/browser`)**: 자동 E2E는 `mock` 시세 기준이므로 실제 Binance 실시간 화면 검수는 별도 요청 시 수행
-4. **설계·테스트 문서(`SPEC.md`, `TESTING.md`, `README.md`, `REVIEW_GUIDE.md`) 전면 동기화**: 기능 구현만 요청하면 코드·테스트 위주로 반영됨
-5. **하네스·CI·훅 설정 파일 수정**: 보호 규칙상 사용자의 명시적 요청 없이는 수정하지 않음
+1. **2단계 실데이터 라이브 브라우저 시각 검수 (`MARKET_MODE=auto`)**: 자동 E2E는 `mock` 시세 기준이므로 실제 Binance 실시간 화면 검수는 별도 요청 시 수행
+2. **3·4단계 트리거(`git commit` / `git push` / PR 생성)**: 코드·테스트·1단계 회귀 통과까지만 수행하며 커밋·푸시는 명시적 요청 시에만 실행 *(따라서 `pre-commit`과 CI는 커밋·푸시 시점에 발동)*
+3. **설계·테스트 문서(`SPEC.md`, `TESTING.md`, `README.md`, `REVIEW_GUIDE.md`) 전면 동기화**: 기능 구현만 요청하면 코드·테스트 위주로 반영됨
+4. **하네스·CI·훅 설정 파일 수정**: 보호 규칙상 사용자의 명시적 요청 없이는 수정하지 않음
 
 > **실전 프롬프트 팁**: 기능 추가 시 *"구현 후 `npm run test:regression`까지 통과시키고, 변경 사항을 `SPEC.md`·`TESTING.md`에도 동기화해 줘"*를 덧붙이면 ②·③ 항목까지 한 번에 실행됩니다.
 
@@ -74,7 +80,8 @@
 
 반복 작업이나 누락 위험이 커질 때 우선순위 순으로 하나씩 ①(기계적 자동화)로 승격합니다.
 
-### P0 · 즉시 효과 (GitHub 웹 1회 설정)
+### P0 · 즉시 효과
+- [x] **에이전트 `Stop` 훅(1초 영수증 검사) 도입 ([`.agents/hooks.json`](../.agents/hooks.json))**: 코드 변경 시 최신 `npm run test:regression` 통과 영수증이 없으면 종료를 차단(`{"decision":"continue"}`)해 1단계 로컬 전체 회귀를 기계 자동화로 승격
 - [ ] **GitHub Branch Ruleset (`master`) 활성화**: 직접 `push` 금지, PR 필수, `Require review from Code Owners` 활성화, `Audit, Static Checks, Build & Vitest` · `Playwright E2E Regression` 필수 체크 등록
 - [ ] **에이전트용 GitHub 토큰 권한 분리**: `workflow` 스코프를 제외해 `.github/workflows/` 원격 푸시를 서버 단에서 차단
 
