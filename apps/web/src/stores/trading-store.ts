@@ -81,6 +81,14 @@ export interface TradingState {
 }
 
 let toastSeq = 0;
+const accountResetListeners = new Set<() => void>();
+
+export function registerAccountResetListener(listener: () => void): () => void {
+  accountResetListeners.add(listener);
+  return () => {
+    accountResetListeners.delete(listener);
+  };
+}
 
 export function createDefaultPreferences(): Record<SymbolCode, SymbolPreferenceDto> {
   return {
@@ -462,6 +470,9 @@ export const useTradingStore = create<TradingState>((set, get) => ({
       trades: [],
       fundingPayments: [],
     });
+    for (const listener of accountResetListeners) {
+      listener();
+    }
   },
 
   resetUserState() {

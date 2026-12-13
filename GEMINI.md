@@ -14,7 +14,7 @@
 - Testing: Vitest (단위 · 백엔드 엔진/API 통합 · 프론트 스토어) + Playwright (Chromium E2E 전수·회귀)
 
 ## 3. 아키텍처 & 코딩 규칙
-- 설계 문서 `SPEC.md`를 단일 진실 공급원(SSOT)으로 따른다.
+- 설계 문서 `SPEC.md`(거래소 코어)를 단일 진실 공급원(SSOT)으로 따른다. AI 트레이딩 코파일럿 확장 작업 시에는 `docs/COPILOT_SPEC.md`를 함께 참조한다.
 - 프론트엔드와 백엔드가 공유하는 모든 API/WebSocket 타입과 선물 계산 공식은 `packages/shared`에 단일 정의한다 (`packages/shared/src/api.ts`, `schemas.ts`, `constants.ts`, `futures-math.ts`).
 - 병렬 개발(`/teamwork`) 중 `packages/shared/**`와 `apps/server/prisma/schema.prisma`는 사전 합의 없이 임의로 수정하지 않는다.
 - TypeScript `any` 사용을 금지하고, 모든 외부 입력(HTTP body/query/params, WebSocket 메시지, 환경 변수)은 Zod 스키마 검증을 거친다.
@@ -30,6 +30,7 @@
   - WebSocket 연결 중(`wsStatus === 'connected'`)에는 서버 `USER_EVENT`가 체결·청산 토스트를 전담하므로 클라이언트 중복 토스트를 발행하지 않는다.
   - TradingView Lightweight Charts(캔들 차트·수익 곡선)는 로컬 시간(KST) 포매터와 캔들 호버 OHLCV·등락률(%)·진폭 오버레이(`CandleLegendBar`)를 유지하고, `:root`에 `color-scheme: dark`를 유지한다.
 - **모노레포 의존성 일관성**: `apps/web`의 `vite` 메이저 버전은 루트 `vitest`가 해석하는 `vite` 버전과 일치시켜 중복 설치로 인한 `TS2769` 플러그인 타입 충돌을 방지한다.
+- **문서 동기화 규칙**: 기능·API/DB 스키마·환경 변수·테스트 스위트·아키텍처 변경 완료 시, 영향받는 문서(`SPEC.md`, `docs/COPILOT_SPEC.md`, `README.md`, `TESTING.md`, `REVIEW_GUIDE.md`, `docs/HARNESS.md`)를 실제 코드 상태에 맞춰 함께 동기화한다. 미구현 설계는 '구현 예정'으로 구분해 코드와 문서 간 괴리를 방지한다.
 
 ## 4. 시점별 테스트 & 회귀 검증 규칙 (Verification Gate)
 코드 변경 후 완료 보고·커밋·푸시는 아래 **실제 작업 순서(4단계)**를 따라 **에러 0건**으로 검증한다:

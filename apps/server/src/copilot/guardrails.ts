@@ -1,0 +1,409 @@
+import {
+  DEFAULT_LEVERAGE,
+  MAX_LEVERAGE,
+  MIN_LEVERAGE,
+  SYMBOL_SPECS,
+  calculateCrossLiquidationPrice,
+  calculateFee,
+  calculateInitialMargin,
+  calculateIsolatedLiquidationPrice,
+  roundPrice,
+  roundQuantity,
+  roundUsdt,
+  validateTpSlPrices,
+  type CopilotActionProposalDto,
+  type CopilotChoiceDto,
+  type CopilotConfidence,
+  type CopilotOrderParamsDto,
+  type MarginMode,
+  type PositionSide,
+  type SymbolCode,
+} from '@crypto-futures-sim/shared';
+import type {
+  CopilotAnalysisContext,
+  RawCopilotPlan,
+} from './provider-types.js';
+
+export interface GuardrailEvaluationResult {
+  proposal: CopilotActionProposalDto;
+  choices: CopilotChoiceDto[];
+}
+
+export function buildLowConfidenceChoices(
+  symbol: SymbolCode,
+): CopilotChoiceDto[] {
+  return [
+    {
+      id: `low-hold-${symbol}`,
+      label: '관망 유지',
+      kind: 'LOW_CONFIDENCE_HOLD',
+      symbol,
+      prompt: `${symbol} 현재 구간은 진입하지 않고 관망을 유지할게`,
+    },
+    {
+      id: `low-limit-${symbol}`,
+      label: '조건부 지정가 걸기',
+      kind: 'LOW_CONFIDENCE_LIMIT',
+      symbol,
+      prompt: `${symbol} 지지·저항 부근 조건부 지정가로 진입 주문을 준비해 줘`,
+    },
+    {
+      id: `low-small-${symbol}`,
+      label: '소액(절반 비중) 시장가 진입',
+      kind: 'LOW_CONFIDENCE_SMALL_MARKET',
+      symbol,
+      prompt: `${symbol} 절반 비중 소액으로 시장가 진입 준비해 줘`,
+    },
+  ];
+}
+
+function computeDefaultTpSl(
+  symbol: SymbolCode,
+  side: PositionSide,
+  refPrice: number,
+  tpPercent: number,
+  slPercent: number,
+): { takeProfitPrice: number; stopLossPrice: number } {
+  const tpFactor = side === 'LONG' ? 1 + tpPercent / 100 : 1 - tpPercent / 100;
+  const slFactor = side === 'LONG' ? 1 - slPercent / 100 : 1 + slPercent / 100;
+  const spec = SYMBOL_SPECS[symbol];
+  let takeProfitPrice = Math.max(spec.tickSize, roundPrice(symbol, refPrice * tpFactor));
+  let stopLossPrice = Math.max(spec.tickSize, roundPrice(symbol, refPrice * slFactor));
+
+  if (side === 'LONG') {
+    if (takeProfitPrice <= refPrice) {
+      takeProfitPrice = roundPrice(symbol, refPrice + spec.tickSize);
+    }
+    if (stopLossPrice >= refPrice) {
+      stopLossPrice = Math.max(spec.tickSize, roundPrice(symbol, refPrice - spec.tickSize));
+    }
+  } else {
+    if (takeProfitPrice >= refPrice) {
+      takeProfitPrice = Math.max(spec.tickSize, roundPrice(symbol, refPrice - spec.tickSize));
+    }
+    if (stopLossPrice <= refPrice) {
+      stopLossPrice = roundPrice(symbol, refPrice + spec.tickSize);
+    }
+  }
+
+  return { takeProfitPrice, stopLossPrice };
+}
+
+function clampLeverage(raw: number | undefined, fallback: number): number {
+  const val = raw ?? fallback;
+  return Math.max(MIN_LEVERAGE, Math.min(MAX_LEVERAGE, Math.round(val)));
+}
+
+export function evaluateProposalGuardrails(
+  rawPlan: RawCopilotPlan,
+  context: CopilotAnalysisContext,
+  confidence: CopilotConfidence,
+): GuardrailEvaluationResult {
+  const symbol = rawPlan.symbol;
+  const spec = SYMBOL_SPECS[symbol];
+  const refMark = roundPrice(symbol, context.ticker.markPrice);
+  const { copilotPreference, accountSnapshot, symbolPreferences } = context;
+  const { account, positions } = accountSnapshot;
+  const existingPos = positions.find((p) => p.symbol === symbol) ?? null;
+  const symbolPref = symbolPreferences.find((p) => p.symbol === symbol);
+
+  const guardrailWarnings: string[] = [];
+  let requiresConfirmation = !copilotPreference.autoExecute;
+  let choices: CopilotChoiceDto[] = [];
+
+  if (rawPlan.actionType === 'NO_TRADE') {
+    return {
+      proposal: {
+        actionType: 'NO_TRADE',
+        symbol,
+        summary: rawPlan.summary,
+        reason: rawPlan.reason,
+        referenceMarkPrice: refMark,
+        guardrailWarnings: [],
+        requiresConfirmation: false,
+      },
+      choices: [],
+    };
+  }
+
+  if (rawPlan.actionType === 'PLACE_ORDER' && rawPlan.orderParams) {
+    const rawOrder = rawPlan.orderParams;
+    const intendedSide: PositionSide = rawOrder.side === 'BUY' ? 'LONG' : 'SHORT';
+    const reduceOnly = rawOrder.reduceOnly ?? false;
+    const orderType = rawOrder.type;
+
+    const fallbackLeverage = Math.min(
+      symbolPref?.leverage ?? DEFAULT_LEVERAGE,
+      copilotPreference.maxLeverage,
+    );
+    const leverage = clampLeverage(rawOrder.leverage, fallbackLeverage);
+    const marginMode: MarginMode =
+      rawOrder.marginMode ??
+      (existingPos && existingPos.side === intendedSide
+        ? existingPos.marginMode
+        : copilotPreference.defaultMarginMode);
+
+    let limitPrice: number | undefined;
+    if (orderType === 'LIMIT') {
+      const candidate =
+        rawOrder.price !== undefined && rawOrder.price > 0
+          ? rawOrder.price
+          : refMark * (rawOrder.side === 'BUY' ? 0.99 : 1.01);
+      limitPrice = Math.max(spec.tickSize, roundPrice(symbol, candidate));
+    }
+
+    const refPrice = limitPrice ?? refMark;
+
+    let quantity: number;
+    if (rawOrder.quantity !== undefined && rawOrder.quantity > 0) {
+      quantity = Math.max(spec.minQty, roundQuantity(symbol, rawOrder.quantity));
+    } else {
+      const basePct =
+        rawOrder.marginPercent ?? copilotPreference.defaultMarginPercent;
+      const targetMargin = Math.max(0, account.availableBalance * (basePct / 100));
+      const rawQty = refPrice > 0 ? (targetMargin * leverage) / refPrice : spec.minQty;
+      quantity = Math.max(spec.minQty, roundQuantity(symbol, rawQty));
+    }
+
+    if (!reduceOnly && refPrice * quantity < spec.minNotional) {
+      const minUnits = Math.ceil(spec.minNotional / refPrice / spec.stepSize);
+      quantity = Math.max(
+        spec.minQty,
+        roundQuantity(symbol, minUnits * spec.stepSize),
+      );
+    }
+
+    const isOppositePosition =
+      existingPos !== null && existingPos.side !== intendedSide;
+    const isReducingOnly =
+      reduceOnly ||
+      (isOppositePosition && quantity <= existingPos.quantity + 1e-9);
+
+    let takeProfitPrice: number | undefined;
+    let stopLossPrice: number | undefined;
+
+    if (!isReducingOnly) {
+      const defaults = computeDefaultTpSl(
+        symbol,
+        intendedSide,
+        refPrice,
+        copilotPreference.defaultTakeProfitPercent,
+        copilotPreference.defaultStopLossPercent,
+      );
+
+      let candidateTp =
+        rawOrder.takeProfitPrice !== undefined && rawOrder.takeProfitPrice !== null
+          ? roundPrice(symbol, rawOrder.takeProfitPrice)
+          : undefined;
+      let candidateSl =
+        rawOrder.stopLossPrice !== undefined && rawOrder.stopLossPrice !== null
+          ? roundPrice(symbol, rawOrder.stopLossPrice)
+          : undefined;
+
+      if (copilotPreference.requireStopLoss) {
+        if (candidateSl === undefined) {
+          candidateSl = defaults.stopLossPrice;
+        }
+        if (candidateTp === undefined) {
+          candidateTp = defaults.takeProfitPrice;
+        }
+      }
+
+      const tpCheck = validateTpSlPrices(intendedSide, refPrice, candidateTp, null);
+      if (!tpCheck.valid) {
+        guardrailWarnings.push(
+          'AI 익절가(TP)가 기준 가격 조건에 맞지 않아 기본 TP 비율로 보정했습니다.',
+        );
+        candidateTp = copilotPreference.requireStopLoss
+          ? defaults.takeProfitPrice
+          : undefined;
+      }
+
+      const slCheck = validateTpSlPrices(intendedSide, refPrice, null, candidateSl);
+      if (!slCheck.valid) {
+        guardrailWarnings.push(
+          'AI 손절가(SL)가 기준 가격 조건에 맞지 않아 기본 SL 비율로 보정했습니다.',
+        );
+        candidateSl = copilotPreference.requireStopLoss
+          ? defaults.stopLossPrice
+          : undefined;
+      }
+
+      takeProfitPrice = candidateTp;
+      stopLossPrice = candidateSl;
+    }
+
+    const initialMargin = calculateInitialMargin(refPrice, quantity, leverage);
+    const estFee = calculateFee(
+      refPrice,
+      quantity,
+      orderType === 'LIMIT' ? 'MAKER' : 'TAKER',
+    );
+    const estimatedMargin = reduceOnly ? 0 : roundUsdt(initialMargin + estFee);
+    const estimatedLiquidationPrice =
+      marginMode === 'ISOLATED'
+        ? calculateIsolatedLiquidationPrice(
+            symbol,
+            intendedSide,
+            refPrice,
+            quantity,
+            initialMargin,
+          )
+        : calculateCrossLiquidationPrice(
+            symbol,
+            intendedSide,
+            refPrice,
+            quantity,
+            Math.max(0, account.crossEquity - account.totalCrossMM),
+          );
+
+    if (leverage > copilotPreference.maxLeverage) {
+      guardrailWarnings.push(
+        `요청 레버리지(${leverage}x)가 설정된 최대 한도(${copilotPreference.maxLeverage}x)를 초과했습니다.`,
+      );
+      requiresConfirmation = true;
+    }
+
+    const maxAllowedMargin = roundUsdt(
+      account.availableBalance * (copilotPreference.maxMarginPercent / 100),
+    );
+    if (!reduceOnly && estimatedMargin > maxAllowedMargin + 1e-6) {
+      guardrailWarnings.push(
+        `예상 증거금(${estimatedMargin.toFixed(2)} USDT)이 1회 최대 한도(${copilotPreference.maxMarginPercent}%, ${maxAllowedMargin.toFixed(2)} USDT)를 초과했습니다.`,
+      );
+      requiresConfirmation = true;
+    }
+
+    if (!reduceOnly && estimatedMargin > account.availableBalance + 1e-6) {
+      guardrailWarnings.push(
+        `가용 증거금(${account.availableBalance.toFixed(2)} USDT)이 부족할 수 있습니다.`,
+      );
+      requiresConfirmation = true;
+    }
+
+    if (isOppositePosition) {
+      guardrailWarnings.push(
+        `기존 ${existingPos.side} 포지션과 반대 방향(${intendedSide}) 반전 진입이므로 수동 확인이 필요합니다.`,
+      );
+      requiresConfirmation = true;
+    }
+
+    if (confidence === 'LOW') {
+      guardrailWarnings.push(
+        '지표·시황 신호가 충돌해 확신도가 낮음(LOW)이므로 자동 실행을 보류했습니다.',
+      );
+      requiresConfirmation = true;
+      choices = buildLowConfidenceChoices(symbol);
+    }
+
+    const orderParams: CopilotOrderParamsDto = {
+      side: rawOrder.side,
+      type: orderType,
+      marginMode,
+      leverage,
+      quantity,
+      ...(limitPrice !== undefined ? { price: limitPrice } : {}),
+      ...(takeProfitPrice !== undefined ? { takeProfitPrice } : {}),
+      ...(stopLossPrice !== undefined ? { stopLossPrice } : {}),
+      ...(reduceOnly ? { reduceOnly: true } : {}),
+    };
+
+    const confirmationReason =
+      guardrailWarnings.length > 0 ? guardrailWarnings[0] : undefined;
+
+    return {
+      proposal: {
+        actionType: 'PLACE_ORDER',
+        symbol,
+        summary: rawPlan.summary,
+        reason: rawPlan.reason,
+        referenceMarkPrice: refMark,
+        orderParams,
+        estimatedMargin,
+        estimatedLiquidationPrice,
+        guardrailWarnings,
+        requiresConfirmation,
+        ...(confirmationReason ? { confirmationReason } : {}),
+      },
+      choices,
+    };
+  }
+
+  if (rawPlan.actionType === 'UPDATE_PREFERENCE' && rawPlan.preferenceParams) {
+    const nextLev = rawPlan.preferenceParams.leverage;
+    if (nextLev !== undefined && nextLev > copilotPreference.maxLeverage) {
+      guardrailWarnings.push(
+        `요청 레버리지(${nextLev}x)가 설정된 최대 한도(${copilotPreference.maxLeverage}x)를 초과했습니다.`,
+      );
+      requiresConfirmation = true;
+    }
+  }
+
+  if (rawPlan.actionType === 'UPDATE_TPSL' && rawPlan.tpSlParams) {
+    const tp =
+      rawPlan.tpSlParams.takeProfitPrice !== null
+        ? roundPrice(symbol, rawPlan.tpSlParams.takeProfitPrice)
+        : null;
+    const sl =
+      rawPlan.tpSlParams.stopLossPrice !== null
+        ? roundPrice(symbol, rawPlan.tpSlParams.stopLossPrice)
+        : null;
+    if (existingPos) {
+      const check = validateTpSlPrices(existingPos.side, refMark, tp, sl);
+      if (!check.valid) {
+        guardrailWarnings.push(check.reason);
+        requiresConfirmation = true;
+      }
+    }
+    rawPlan = {
+      ...rawPlan,
+      tpSlParams: { takeProfitPrice: tp, stopLossPrice: sl },
+    };
+  }
+
+  if (
+    rawPlan.actionType === 'CLOSE_POSITION' &&
+    rawPlan.closeParams?.quantity !== undefined
+  ) {
+    const roundedQty = Math.max(
+      spec.minQty,
+      roundQuantity(symbol, rawPlan.closeParams.quantity),
+    );
+    rawPlan = {
+      ...rawPlan,
+      closeParams: {
+        quantity: existingPos ? Math.min(existingPos.quantity, roundedQty) : roundedQty,
+      },
+    };
+  }
+
+  if (confidence === 'LOW') {
+    guardrailWarnings.push(
+      '확신도가 낮음(LOW)이므로 수동 확인 후 실행해 주세요.',
+    );
+    requiresConfirmation = true;
+  }
+
+  const confirmationReason =
+    guardrailWarnings.length > 0 ? guardrailWarnings[0] : undefined;
+
+  return {
+    proposal: {
+      actionType: rawPlan.actionType,
+      symbol,
+      summary: rawPlan.summary,
+      reason: rawPlan.reason,
+      referenceMarkPrice: refMark,
+      ...(rawPlan.closeParams ? { closeParams: rawPlan.closeParams } : {}),
+      ...(rawPlan.tpSlParams ? { tpSlParams: rawPlan.tpSlParams } : {}),
+      ...(rawPlan.preferenceParams
+        ? { preferenceParams: rawPlan.preferenceParams }
+        : {}),
+      ...(rawPlan.cancelOrderId ? { cancelOrderId: rawPlan.cancelOrderId } : {}),
+      guardrailWarnings,
+      requiresConfirmation,
+      ...(confirmationReason ? { confirmationReason } : {}),
+    },
+    choices,
+  };
+}

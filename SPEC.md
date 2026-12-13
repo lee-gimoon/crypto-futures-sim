@@ -688,3 +688,16 @@ export interface ApiErrorResponse {
   - `e2e/deterministic-events.spec.ts`: `/api/test/price` 틱 주입 기반 지정가 Maker 체결 · TP/SL 트리거 · 격리 강제청산 및 WS `USER_EVENT` 토스트 검증
   - `e2e/trading-flow.spec.ts`: `BTCUSDT`/`ETHUSDT`/`SOLUSDT` 전환 → 레버리지·마진모드 변경(`409 POSITION_EXISTS` 포함) → 시장가 진입 → 지정가 등록/취소 → 포지션 TP/SL 설정 → 시장가 청산 → KST 차트 축·`/favicon.svg` 0에러·새로고침 후 DB 영속성 + Console/Network 4xx·5xx 0건
   - `e2e/portfolio-leaderboard.spec.ts`: `/portfolio` 통계·거래내역·원장 확인 → `/leaderboard` 내 닉네임·순위 표시 → 계좌 리셋 모달 실행 후 `10,000 USDT` 복구 및 리셋 이후 주문/체결 내역 필터링 확인
+
+---
+
+## 10. 확장 모듈 인덱스
+
+### 10.1 AI 트레이딩 코파일럿 (구현 완료)
+- **상세 단일 진실 공급원(SSOT):** [`docs/COPILOT_SPEC.md`](docs/COPILOT_SPEC.md)
+- **구현된 코어 접점:**
+  - `packages/shared/src/api.ts`, `schemas.ts`, `technical-indicators.ts`: `ApiErrorCode`(`RATE_LIMITED` · `COPILOT_UNAVAILABLE` · `PRICE_DRIFT`), 코파일럿 REST/SSE DTO·Zod 스키마 및 순수 기술지표(`EMA`/`RSI`/`ATR`/지지·저항/호가 불균형)
+  - `apps/server/prisma/schema.prisma`: `UserCopilotPreference`, `CopilotSession`, `CopilotMessage` 모델
+  - `apps/server/src/engine/trading-engine.ts`: `resetAccount()` 트랜잭션에서 해당 유저의 `PENDING` 코파일럿 액션 카드를 `EXPIRED`로 원자적 만료 처리
+  - `apps/server/src/copilot/` & `routes/copilot.ts`: `CopilotMode = auto | live | mock` (`MARKET_MODE=mock` 또는 `GEMINI_API_KEY` 미설정 시 `MockCopilotProvider` 자동 폴백), Binance 공개 파생지표 API 클라이언트, 0ms 종목 미지정 선택지, 서버 하드 가드레일(`futures-math` 재계산 · 최대 레버리지/비중 · 반대 포지션 반전 · `LOW` 확신 보류 · `>1%` `PRICE_DRIFT` 재확인), SSE 스트리밍 및 유저별 분당/일일 Rate Limit
+  - `apps/web/src/components/copilot/`, `stores/copilot-store.ts`, `lib/copilot-sse.ts`: 전역 우측 슬라이드 드로어(`TopNav` + 우하단 플로팅 토글), 1클릭 승인/자동 실행 토글, 리스크 프리셋 패널, 출처 링크 및 선택지 칩 UI

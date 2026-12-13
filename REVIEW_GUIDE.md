@@ -126,12 +126,15 @@ AI는 겉보기에 깔끔한 코드를 잘 짜지만, **① 보안/인증, ② �
   - [`liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts)가 불필요한 쓰기 락을 피하기 위해 **사전 읽기 프리체크(Fast Pre-Check)** 후 청산 대상이 있을 때만 쓰기 트랜잭션을 여는가?
   - [`funding-monitor.ts`](./apps/server/src/engine/funding-monitor.ts)가 롤오버 이벤트 + 1초 타이머의 이중 트리거를 `settledSlots`와 DB 유니크 제약으로 중복 차단하고, 60초 초과 오프라인 갭에서는 과거 펀딩피를 소급 정산하지 않고 건너뛰는가?
 
-#### 축 D · 외부 I/O & 리소스 누수 (External Feeds & Lifecycle)
-- **대상 파일**: [`apps/server/src/market/binance-feed.ts`](./apps/server/src/market/binance-feed.ts), [`apps/server/src/market/market-hub.ts`](./apps/server/src/market/market-hub.ts), [`apps/server/src/ws/ws-server.ts`](./apps/server/src/ws/ws-server.ts)
+#### 축 D · 외부 I/O & 리소스 누수 (External Feeds, AI Copilot SSE & Lifecycle)
+- **대상 파일**: [`apps/server/src/market/binance-feed.ts`](./apps/server/src/market/binance-feed.ts), [`apps/server/src/market/market-hub.ts`](./apps/server/src/market/market-hub.ts), [`apps/server/src/ws/ws-server.ts`](./apps/server/src/ws/ws-server.ts), [`apps/server/src/routes/copilot.ts`](./apps/server/src/routes/copilot.ts), [`apps/server/src/copilot/gemini-provider.ts`](./apps/server/src/copilot/gemini-provider.ts), [`apps/server/src/copilot/guardrails.ts`](./apps/server/src/copilot/guardrails.ts), [`apps/server/src/copilot/action-executor.ts`](./apps/server/src/copilot/action-executor.ts), [`apps/server/src/copilot/rate-limiter.ts`](./apps/server/src/copilot/rate-limiter.ts)
 - **점검 항목**:
   - Binance Futures WS가 공개 시세(`/market/stream`)와 호가(`/public/stream`)로 분리 연결되어 있고, 비정상 외부 페이로드(`NaN`, 빈 문자열, 누락 필드)를 `parseStrictFiniteNumber` 등으로 방어하는가?
   - 연결 끊김 시 백오프 재연결을 수행하고, `stop()` 호출 시 타이머·소켓·이벤트 리스너가 모두 정리되는가?
   - [`ws-server.ts`](./apps/server/src/ws/ws-server.ts)에서 소켓 `close`/`error` 시 `clients` Set과 `userClients` Map(빈 Set 포함)에서 누수 없이 제거되는가?
+  - **AI 코파일럿 비밀키 격리 & Rate Limit**: `GEMINI_API_KEY`가 서버 [`config.ts`](./apps/server/src/config.ts)·[`gemini-provider.ts`](./apps/server/src/copilot/gemini-provider.ts) 내부에만 격리되어 클라이언트 응답·에러 로그에 노출되지 않으며, [`rate-limiter.ts`](./apps/server/src/copilot/rate-limiter.ts)가 SSE `reply.hijack()` 이전에 분당/UTC 일일 호출 한도 초과를 `429 RATE_LIMITED`로 차단하는가?
+  - **AI 코파일럿 서버 하드 가드레일**: AI 모델이 산출한 수량·증거금·청산가·TP/SL을 신뢰하지 않고 [`guardrails.ts`](./apps/server/src/copilot/guardrails.ts)가 `futures-math`로 직접 재계산·검증하며, 최대 레버리지/1회 최대 비중 초과·반대 포지션 반전·`LOW` 확신 시 `autoExecute`를 강제 보류하고, [`action-executor.ts`](./apps/server/src/copilot/action-executor.ts)가 실행 직전 `>1.0%` 시세 급변을 `409 PRICE_DRIFT`로 차단하는가?
+  - **SSE 리소스 정리 & Grounding URL 정제**: [`routes/copilot.ts`](./apps/server/src/routes/copilot.ts)가 `request.raw` `'aborted'` 및 `reply.raw` `'close'` 시 `AbortController.abort()`로 업스트림 Gemini/Binance 호출을 즉시 중단하고 `finally`에서 리스너와 응답 스트림을 정리하며, [`gemini-provider.ts`](./apps/server/src/copilot/gemini-provider.ts)가 Grounding 출처 URL을 `http:`/`https:` 프로토콜로만 허용하는가?
 
 ---
 

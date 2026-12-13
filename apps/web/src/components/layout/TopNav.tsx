@@ -1,7 +1,15 @@
-import { CandlestickChart, LogOut, Trophy, User, Wallet } from 'lucide-react';
+import {
+  CandlestickChart,
+  LogOut,
+  Sparkles,
+  Trophy,
+  User,
+  Wallet,
+} from 'lucide-react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { formatUsdt } from '../../lib/format';
 import { useAuthStore } from '../../stores/auth-store';
+import { useCopilotStore } from '../../stores/copilot-store';
 import { useTradingStore } from '../../stores/trading-store';
 
 export function TopNav() {
@@ -10,6 +18,8 @@ export function TopNav() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const logout = useAuthStore((s) => s.logout);
   const account = useTradingStore((s) => s.account);
+  const copilotOpen = useCopilotStore((s) => s.isOpen);
+  const toggleCopilot = useCopilotStore((s) => s.toggleDrawer);
 
   const handleLogout = async () => {
     await logout();
@@ -55,6 +65,20 @@ export function TopNav() {
       </div>
 
       <div className="flex items-center gap-3">
+        <button
+          type="button"
+          data-testid="copilot-nav-toggle"
+          onClick={() => toggleCopilot(isAuthenticated)}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition ${
+            copilotOpen
+              ? 'border-[#F0B90B] bg-[#F0B90B]/15 text-[#F0B90B]'
+              : 'border-[#2B3139] bg-[#1E2329] text-[#EAECEF] hover:border-[#F0B90B]/60 hover:text-[#F0B90B]'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5 text-[#F0B90B]" />
+          <span>AI 코파일럿</span>
+        </button>
+
         {isAuthenticated && user ? (
           <>
             {account && (

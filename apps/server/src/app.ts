@@ -12,6 +12,15 @@ import {
 } from '@crypto-futures-sim/shared';
 import { registerAuthRoutes } from './auth/routes.js';
 import { loadConfig, type AppConfig } from './config.js';
+import { CopilotActionExecutor } from './copilot/action-executor.js';
+import { CopilotContextBuilder } from './copilot/context-builder.js';
+import { CopilotService } from './copilot/copilot-service.js';
+import { BinanceDerivativesClient } from './copilot/derivatives-client.js';
+import {
+  createCopilotProvider,
+  type CopilotProvider,
+} from './copilot/provider.js';
+import { CopilotRateLimiter } from './copilot/rate-limiter.js';
 import { getPrisma } from './db/prisma.js';
 import { FundingMonitor } from './engine/funding-monitor.js';
 import { LiquidationMonitor } from './engine/liquidation-monitor.js';
@@ -20,6 +29,7 @@ import { UserLock } from './engine/user-lock.js';
 import { AppError } from './errors.js';
 import { MarketHub } from './market/market-hub.js';
 import { registerAccountRoutes } from './routes/account.js';
+import { registerCopilotRoutes } from './routes/copilot.js';
 import { registerLeaderboardRoutes } from './routes/leaderboard.js';
 import { registerMarketRoutes } from './routes/market.js';
 import { registerOrderRoutes } from './routes/orders.js';
@@ -32,6 +42,7 @@ export interface BuildAppOptions {
   logger?: boolean;
   prisma?: PrismaClient;
   marketHub?: MarketHub;
+  copilotProvider?: CopilotProvider;
   startFeed?: boolean;
 }
 
@@ -43,6 +54,7 @@ export interface ServerServices {
   liquidationMonitor: LiquidationMonitor;
   fundingMonitor: FundingMonitor;
   wsServer: WsServer;
+  copilotService: CopilotService;
 }
 
 declare module 'fastify' {
@@ -215,6 +227,39 @@ export async function buildApp(
   liquidationMonitor.setNotifier(wsServer);
   fundingMonitor.setNotifier(wsServer);
 
+  const derivativesClient = new BinanceDerivativesClient({
+    mode: marketHub.getMode(),
+  });
+  const copilotRateLimiter = new CopilotRateLimiter({
+    minuteLimit: config.COPILOT_RATE_LIMIT_PER_MINUTE,
+    dailyLimit: config.COPILOT_DAILY_LIMIT,
+  });
+  const copilotProvider =
+    options.copilotProvider ??
+    createCopilotProvider({
+      copilotMode: config.COPILOT_MODE,
+      marketMode: marketHub.getMode(),
+      geminiApiKey: config.GEMINI_API_KEY,
+      geminiModel: config.GEMINI_MODEL,
+    });
+  const copilotContextBuilder = new CopilotContextBuilder({
+    marketHub,
+    tradingEngine,
+    derivativesClient,
+  });
+  const copilotActionExecutor = new CopilotActionExecutor({
+    marketHub,
+    tradingEngine,
+  });
+  const copilotService = new CopilotService({
+    prisma,
+    marketHub,
+    provider: copilotProvider,
+    contextBuilder: copilotContextBuilder,
+    actionExecutor: copilotActionExecutor,
+    rateLimiter: copilotRateLimiter,
+  });
+
   app.decorate('services', {
     prisma,
     marketHub,
@@ -223,6 +268,7 @@ export async function buildApp(
     liquidationMonitor,
     fundingMonitor,
     wsServer,
+    copilotService,
   });
 
   app.get('/api/health', async (): Promise<HealthResponse> => {
@@ -242,6 +288,10 @@ export async function buildApp(
   registerOrderRoutes(app, { prisma, tradingEngine });
   registerPositionRoutes(app, { prisma, tradingEngine });
   registerLeaderboardRoutes(app, tradingEngine);
+  registerCopilotRoutes(app, {
+    copilotService,
+    clientOrigin: config.CLIENT_ORIGIN,
+  });
 
   if (
     config.ENABLE_TEST_CONTROLS &&
