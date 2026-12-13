@@ -14,6 +14,7 @@ import {
   extractGroundingSources,
 } from '../copilot/gemini-provider.js';
 import { evaluateProposalGuardrails } from '../copilot/guardrails.js';
+import { classifyCopilotQueryIntent } from '../copilot/intent-router.js';
 import { createCopilotProvider } from '../copilot/provider.js';
 import type {
   CopilotAnalysisContext,
@@ -529,6 +530,94 @@ describe('copilot guardrails & helpers', () => {
       const fallbackRes = await badJsonProvider.analyzeAndPlan(makeContext());
       expect(fallbackRes.confidence).toBe('LOW');
       expect(fallbackRes.plan.actionType).toBe('NO_TRADE');
+    });
+
+    it('classifies query intents to skip web search on account/position requests and customize stage labels', () => {
+      const settingPlan = classifyCopilotQueryIntent('BTC 레버리지 15x로 변경해 줘');
+      expect(settingPlan.intent).toBe('ACCOUNT_SETTING');
+      expect(settingPlan.useWebSearch).toBe(false);
+      expect(settingPlan.useDerivatives).toBe(false);
+      expect(settingPlan.analysisStageLabel('BTCUSDT')).toContain('레버리지');
+
+      const positionPlan = classifyCopilotQueryIntent(
+        'BTC 내 포지션 리스크 점검하고 익절·손절가 제안해 줘',
+      );
+      expect(positionPlan.intent).toBe('POSITION_MANAGE');
+      expect(positionPlan.useWebSearch).toBe(false);
+      expect(positionPlan.analysisStageLabel('BTCUSDT')).toContain('포지션 리스크');
+
+      const strategyPlan = classifyCopilotQueryIntent(
+        'BTC 단기 롱·숏 진입 타점과 TP/SL 전략 제안해 줘',
+      );
+      expect(strategyPlan.intent).toBe('TRADE_STRATEGY');
+      expect(strategyPlan.useWebSearch).toBe(true);
+      expect(strategyPlan.analysisStageLabel('BTCUSDT')).toContain('진입 타점');
+
+      const derivPlan = classifyCopilotQueryIntent(
+        'BTC 펀딩비·미결제약정·호가 수급 분석해 줘',
+      );
+      expect(derivPlan.intent).toBe('MARKET_BRIEFING');
+      expect(derivPlan.useWebSearch).toBe(true);
+      expect(derivPlan.analysisStageLabel('BTCUSDT')).toContain('펀딩비');
+    });
+
+    it('streams Step 1 text deltas via generateContentStream and omits Google Search tools when useWebSearch is false', async () => {
+      async function* mockStream(): AsyncIterable<GenerateContentResponse> {
+        yield { text: '첫 번째 청크. ' } as unknown as GenerateContentResponse;
+        yield {
+          text: '두 번째 청크.',
+          candidates: [
+            {
+              groundingMetadata: {
+                groundingChunks: [
+                  { web: { uri: 'https://example.com/live', title: 'Live Brief' } },
+                ],
+              },
+            },
+          ],
+        } as unknown as GenerateContentResponse;
+      }
+
+      const streamMock = vi.fn().mockImplementation(async () => mockStream());
+      const step2Mock = vi.fn().mockResolvedValue({
+        text: JSON.stringify({
+          confidence: 'HIGH',
+          actionType: 'UPDATE_PREFERENCE',
+          symbol: 'BTCUSDT',
+          summary: 'BTCUSDT 15x 변경',
+          reason: '계좌 한도 내 변경 가능',
+          preferenceParams: { leverage: 15 },
+        }),
+      } as unknown as GenerateContentResponse);
+
+      const provider = new GeminiCopilotProvider({
+        apiKey: 'fake-key',
+        model: 'gemini-2.5-flash',
+        generateContent: step2Mock,
+        generateContentStream: streamMock,
+      });
+
+      const deltas: string[] = [];
+      const ctx = {
+        ...makeContext({ prompt: 'BTC 레버리지 15x로 변경해 줘' }),
+        queryIntent: 'ACCOUNT_SETTING' as const,
+        useWebSearch: false,
+      };
+
+      const res = await provider.analyzeAndPlan(ctx, {
+        onTextDelta: (d) => deltas.push(d),
+      });
+
+      expect(deltas).toEqual(['첫 번째 청크. ', '두 번째 청크.']);
+      expect(res.content).toBe('첫 번째 청크. 두 번째 청크.');
+      expect(res.sources).toEqual([
+        { title: 'Live Brief', url: 'https://example.com/live' },
+      ]);
+      // Ensure googleSearch tool was NOT passed when useWebSearch is false
+      const firstCallReq = streamMock.mock.calls[0]?.[0] as {
+        config?: { tools?: unknown };
+      };
+      expect(firstCallReq.config?.tools).toBeUndefined();
     });
   });
 });

@@ -8,6 +8,7 @@ import type {
 } from '@crypto-futures-sim/shared';
 import { formatTime } from '../../lib/format';
 import { CopilotActionCard } from './CopilotActionCard';
+import { CopilotMarkdown } from './CopilotMarkdown';
 
 export interface CopilotMessageItemProps {
   message: CopilotMessageDto;
@@ -111,9 +112,7 @@ export function CopilotMessageItem({
           </span>
         </div>
 
-        <p className="whitespace-pre-wrap leading-relaxed text-[#EAECEF]/95">
-          {message.content}
-        </p>
+        <CopilotMarkdown content={message.content} />
 
         {message.sources.length > 0 && (
           <div className="mt-2.5 border-t border-[#2B3139]/80 pt-2">

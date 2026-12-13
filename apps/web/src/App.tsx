@@ -25,27 +25,29 @@ export function App() {
 
   return (
     <BrowserRouter>
-      <div className="min-h-screen bg-[#0B0E11] text-[#EAECEF]">
+      <div className="flex min-h-screen flex-col bg-[#0B0E11] text-[#EAECEF]">
         <TopNav />
-        <main>
-          <Routes>
-            <Route path="/" element={<Navigate to="/trade/BTCUSDT" replace />} />
-            <Route path="/trade/:symbol" element={<TradePage />} />
-            <Route
-              path="/portfolio"
-              element={
-                <ProtectedRoute>
-                  <PortfolioPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="/leaderboard" element={<LeaderboardPage />} />
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route path="*" element={<Navigate to="/trade/BTCUSDT" replace />} />
-          </Routes>
-        </main>
-        <CopilotDrawer />
+        <div className="flex min-w-0 flex-1">
+          <main className="min-w-0 flex-1">
+            <Routes>
+              <Route path="/" element={<Navigate to="/trade/BTCUSDT" replace />} />
+              <Route path="/trade/:symbol" element={<TradePage />} />
+              <Route
+                path="/portfolio"
+                element={
+                  <ProtectedRoute>
+                    <PortfolioPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="/leaderboard" element={<LeaderboardPage />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="*" element={<Navigate to="/trade/BTCUSDT" replace />} />
+            </Routes>
+          </main>
+          <CopilotDrawer />
+        </div>
         <ToastContainer />
       </div>
     </BrowserRouter>

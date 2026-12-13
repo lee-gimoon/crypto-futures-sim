@@ -3,6 +3,7 @@ import {
   type CopilotChoiceKind,
   type CopilotMessageRole,
   type CopilotPreferenceDto,
+  type CopilotQueryIntent,
   type SymbolCode,
 } from '@crypto-futures-sim/shared';
 import type { TradingEngine } from '../engine/trading-engine.js';
@@ -33,6 +34,10 @@ export class CopilotContextBuilder {
     prompt: string;
     symbol: SymbolCode;
     choiceKind?: CopilotChoiceKind;
+    queryIntent?: CopilotQueryIntent;
+    useWebSearch?: boolean;
+    includeDerivatives?: boolean;
+    step1FocusInstruction?: string;
     copilotPreference: CopilotPreferenceDto;
     recentMessages: Array<{ role: CopilotMessageRole; content: string }>;
     signal?: AbortSignal;
@@ -43,17 +48,31 @@ export class CopilotContextBuilder {
       prompt,
       symbol,
       choiceKind,
+      queryIntent,
+      useWebSearch,
+      includeDerivatives = true,
+      step1FocusInstruction,
       copilotPreference,
       recentMessages,
       signal,
     } = params;
+
+    const derivativesPromise = includeDerivatives
+      ? this.derivativesClient.fetchMetrics(symbol, signal)
+      : Promise.resolve({
+          symbol,
+          openInterest: null,
+          longShortAccountRatio: null,
+          takerBuySellRatio: null,
+          fetchedAt: Date.now(),
+        });
 
     const [candles15m, candles1h, candles4h, derivatives, accountSnapshot, symbolPreferences] =
       await Promise.all([
         this.marketHub.getKlines(symbol, '15m', 60),
         this.marketHub.getKlines(symbol, '1h', 60),
         this.marketHub.getKlines(symbol, '4h', 60),
-        this.derivativesClient.fetchMetrics(symbol, signal),
+        derivativesPromise,
         this.tradingEngine.getAccountSnapshot(userId),
         this.tradingEngine.getPreferences(userId),
       ]);
@@ -67,6 +86,9 @@ export class CopilotContextBuilder {
       prompt,
       symbol,
       ...(choiceKind ? { choiceKind } : {}),
+      ...(queryIntent ? { queryIntent } : {}),
+      ...(useWebSearch !== undefined ? { useWebSearch } : {}),
+      ...(step1FocusInstruction ? { step1FocusInstruction } : {}),
       feedSource: this.marketHub.getFeedSource(),
       ticker,
       orderbook,

@@ -19,6 +19,41 @@ import {
   useTradingStore,
 } from './trading-store';
 
+export const COPILOT_MIN_WIDTH = 320;
+export const COPILOT_MAX_WIDTH = 560;
+export const COPILOT_DEFAULT_WIDTH = 380;
+export const COPILOT_WIDTH_STORAGE_KEY = 'cfs:copilotPanelWidth';
+
+export function clampCopilotPanelWidth(width: number): number {
+  if (!Number.isFinite(width)) return COPILOT_DEFAULT_WIDTH;
+  return Math.round(
+    Math.min(COPILOT_MAX_WIDTH, Math.max(COPILOT_MIN_WIDTH, width)),
+  );
+}
+
+function readStoredPanelWidth(): number {
+  if (typeof window === 'undefined') return COPILOT_DEFAULT_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(COPILOT_WIDTH_STORAGE_KEY);
+    if (!raw) return COPILOT_DEFAULT_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed)
+      ? clampCopilotPanelWidth(parsed)
+      : COPILOT_DEFAULT_WIDTH;
+  } catch {
+    return COPILOT_DEFAULT_WIDTH;
+  }
+}
+
+function writeStoredPanelWidth(width: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(COPILOT_WIDTH_STORAGE_KEY, String(width));
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
 export interface CopilotStageItem {
   stage: CopilotStage;
   label: string;
@@ -26,6 +61,7 @@ export interface CopilotStageItem {
 
 export interface CopilotState {
   isOpen: boolean;
+  panelWidth: number;
   showSettings: boolean;
   bootstrapped: boolean;
   preference: CopilotPreferenceDto | null;
@@ -38,6 +74,7 @@ export interface CopilotState {
   messages: CopilotMessageDto[];
   isLoadingSessions: boolean;
   isStreaming: boolean;
+  streamingContent: string;
   stageTimeline: CopilotStageItem[];
   executingMessageId: string | null;
   priceDriftByMessageId: Record<string, PriceDriftDetailsDto>;
@@ -46,6 +83,8 @@ export interface CopilotState {
   openDrawer: (isAuthenticated: boolean) => void;
   closeDrawer: () => void;
   toggleDrawer: (isAuthenticated: boolean) => void;
+  setPanelWidth: (width: number) => void;
+  resetPanelWidth: () => void;
   setShowSettings: (show: boolean) => void;
   loadBootstrap: () => Promise<void>;
   selectSession: (sessionId: string) => Promise<void>;
@@ -92,6 +131,7 @@ function replaceMessage(
 
 export const useCopilotStore = create<CopilotState>((set, get) => ({
   isOpen: false,
+  panelWidth: readStoredPanelWidth(),
   showSettings: false,
   bootstrapped: false,
   preference: null,
@@ -104,6 +144,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   messages: [],
   isLoadingSessions: false,
   isStreaming: false,
+  streamingContent: '',
   stageTimeline: [],
   executingMessageId: null,
   priceDriftByMessageId: {},
@@ -126,6 +167,17 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     } else {
       get().openDrawer(isAuthenticated);
     }
+  },
+
+  setPanelWidth(width) {
+    const clamped = clampCopilotPanelWidth(width);
+    writeStoredPanelWidth(clamped);
+    set({ panelWidth: clamped });
+  },
+
+  resetPanelWidth() {
+    writeStoredPanelWidth(COPILOT_DEFAULT_WIDTH);
+    set({ panelWidth: COPILOT_DEFAULT_WIDTH });
   },
 
   setShowSettings(show) {
@@ -204,6 +256,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
         activeSessionId: res.session.id,
         activeSession: res.session,
         messages: [],
+        streamingContent: '',
         stageTimeline: [],
         priceDriftByMessageId: {},
       }));
@@ -306,6 +359,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     set((state) => ({
       messages: [...state.messages, optimisticUserMsg],
       isStreaming: true,
+      streamingContent: '',
       stageTimeline: [],
       error: null,
     }));
@@ -326,6 +380,10 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
                 ...state.stageTimeline.filter((s) => s.stage !== event.stage),
                 { stage: event.stage, label: event.label },
               ],
+            }));
+          } else if (event.type === 'text_delta') {
+            set((state) => ({
+              streamingContent: state.streamingContent + event.delta,
             }));
           } else if (event.type === 'message') {
             set((state) => {
@@ -353,6 +411,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
 
               return {
                 messages: replaceMessage(state.messages, event.message),
+                streamingContent: '',
                 activeSession: updatedSession,
                 sessions: nextSessions,
               };
@@ -401,14 +460,14 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
       if (activeStreamController === controller) {
         activeStreamController = null;
       }
-      set({ isStreaming: false, stageTimeline: [] });
+      set({ isStreaming: false, streamingContent: '', stageTimeline: [] });
     }
   },
 
   cancelStream() {
     activeStreamController?.abort();
     activeStreamController = null;
-    set({ isStreaming: false, stageTimeline: [] });
+    set({ isStreaming: false, streamingContent: '', stageTimeline: [] });
   },
 
   async executeAction(messageId, opts) {
@@ -522,6 +581,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
       messages: [],
       isLoadingSessions: false,
       isStreaming: false,
+      streamingContent: '',
       stageTimeline: [],
       executingMessageId: null,
       priceDriftByMessageId: {},

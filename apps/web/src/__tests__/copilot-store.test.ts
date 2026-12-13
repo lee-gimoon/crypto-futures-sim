@@ -8,7 +8,12 @@ import type {
 } from '@crypto-futures-sim/shared';
 import { ApiError, apiClient } from '../lib/api-client';
 import * as copilotSse from '../lib/copilot-sse';
-import { useCopilotStore } from '../stores/copilot-store';
+import {
+  COPILOT_DEFAULT_WIDTH,
+  COPILOT_MAX_WIDTH,
+  COPILOT_MIN_WIDTH,
+  useCopilotStore,
+} from '../stores/copilot-store';
 import { useTradingStore } from '../stores/trading-store';
 
 const BASE_PREF: CopilotPreferenceDto = {
@@ -178,6 +183,10 @@ describe('useCopilotStore', () => {
     vi.spyOn(copilotSse, 'streamCopilotMessage').mockImplementation(
       async ({ onEvent }) => {
         onEvent({ type: 'stage', stage: 'MARKET_DATA', label: '수집 중' });
+        onEvent({ type: 'text_delta', delta: 'BTC ' });
+        expect(useCopilotStore.getState().streamingContent).toBe('BTC ');
+        onEvent({ type: 'text_delta', delta: '롱 진입 분석입니다.' });
+        expect(useCopilotStore.getState().streamingContent).toBe('BTC 롱 진입 분석입니다.');
         onEvent({
           type: 'message',
           sessionId: 'sess-1',
@@ -189,6 +198,7 @@ describe('useCopilotStore', () => {
             openOrders: [],
           },
         });
+        expect(useCopilotStore.getState().streamingContent).toBe('');
         onEvent({ type: 'done' });
       },
     );
@@ -272,5 +282,19 @@ describe('useCopilotStore', () => {
       expect(refreshSpy).toHaveBeenCalledWith('sess-1');
     });
     expect(useCopilotStore.getState().messages[0]?.actionStatus).toBe('EXPIRED');
+  });
+
+  it('clamps panelWidth within [min, max] bounds and resets to default width', () => {
+    useCopilotStore.getState().setPanelWidth(100);
+    expect(useCopilotStore.getState().panelWidth).toBe(COPILOT_MIN_WIDTH);
+
+    useCopilotStore.getState().setPanelWidth(900);
+    expect(useCopilotStore.getState().panelWidth).toBe(COPILOT_MAX_WIDTH);
+
+    useCopilotStore.getState().setPanelWidth(435.6);
+    expect(useCopilotStore.getState().panelWidth).toBe(436);
+
+    useCopilotStore.getState().resetPanelWidth();
+    expect(useCopilotStore.getState().panelWidth).toBe(COPILOT_DEFAULT_WIDTH);
   });
 });

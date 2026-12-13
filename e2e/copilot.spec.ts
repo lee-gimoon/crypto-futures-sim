@@ -259,4 +259,100 @@ test.describe('AI Trading Copilot E2E Flows', () => {
 
     diagnostics.assertNoUnexpectedErrors();
   });
+
+  test('COP-06: desktop copilot docks beside orderform without overlap, compresses book on 1280px, supports drag resize and 4-column wide mode', async ({
+    page,
+  }) => {
+    const diagnostics = attachDiagnostics(page, { allowUnauthenticatedMeProbe: true });
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await registerViaUi(page, createUniqueUser('cop6'));
+    diagnostics.markAuthenticated();
+
+    const workspace = page.getByTestId('trade-workspace');
+    const orderFormPanel = page.getByTestId('orderform-panel');
+    const header = page.locator('header').first();
+
+    // Closed state on 1280px: wide 3-column layout, floating toggle removed
+    await expect(workspace).toHaveAttribute('data-layout-mode', 'wide');
+    await expect(page.getByTestId('orderbook-panel')).toBeVisible();
+    await expect(page.getByTestId('copilot-floating-toggle')).toHaveCount(0);
+
+    // Open copilot on 1280px -> docked right panel, workspace auto-compresses to compact 2-column
+    await page.getByTestId('copilot-nav-toggle').click();
+    const drawer = page.getByTestId('copilot-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toHaveAttribute('data-dock-mode', 'docked');
+    await expect(workspace).toHaveAttribute('data-layout-mode', 'compact');
+
+    // Non-overlap assertions: OrderForm completely left of Copilot, Copilot below TopNav
+    const [orderBox, drawerBox, headerBox] = await Promise.all([
+      orderFormPanel.boundingBox(),
+      drawer.boundingBox(),
+      header.boundingBox(),
+    ]);
+    expect(orderBox).not.toBeNull();
+    expect(drawerBox).not.toBeNull();
+    expect(headerBox).not.toBeNull();
+    if (orderBox && drawerBox && headerBox) {
+      expect(orderBox.x + orderBox.width).toBeLessThanOrEqual(drawerBox.x + 1);
+      expect(drawerBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
+    }
+
+    // Compact mode allows switching to OrderBook tab and clicking price directly into OrderForm while Copilot stays open
+    await page.getByTestId('compact-tab-orderbook').click();
+    await expect(page.getByTestId('orderbook-bid-0')).toBeVisible();
+    await page.getByTestId('orderbook-bid-0').click();
+    await expect(page.getByTestId('order-price-input')).not.toHaveAttribute('readonly');
+
+    // Drag resize handle left by 60px -> drawer widens, double-click resets to 380px
+    const resizeHandle = page.getByTestId('copilot-resize-handle');
+    const handleBox = await resizeHandle.boundingBox();
+    expect(handleBox).not.toBeNull();
+    if (handleBox && drawerBox) {
+      const startX = handleBox.x + handleBox.width / 2;
+      const startY = handleBox.y + handleBox.height / 2;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(startX - 60, startY, { steps: 5 });
+      await page.mouse.up();
+
+      await expect
+        .poll(async () => (await drawer.boundingBox())?.width ?? 0)
+        .toBeGreaterThan(drawerBox.width + 40);
+
+      await resizeHandle.dblclick();
+      await expect
+        .poll(async () => Math.round((await drawer.boundingBox())?.width ?? 0))
+        .toBe(380);
+    }
+
+    // Wide viewport (1600x900) keeps all 4 panels (Chart, OrderBook, OrderForm, Copilot) visible without overlap
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await expect(workspace).toHaveAttribute('data-layout-mode', 'wide');
+    await expect(page.getByTestId('orderbook-panel')).toBeVisible();
+    const [wideBookBox, wideOrderBox, wideDrawerBox] = await Promise.all([
+      page.getByTestId('orderbook-panel').boundingBox(),
+      orderFormPanel.boundingBox(),
+      drawer.boundingBox(),
+    ]);
+    expect(wideBookBox).not.toBeNull();
+    expect(wideOrderBox).not.toBeNull();
+    expect(wideDrawerBox).not.toBeNull();
+    if (wideBookBox && wideOrderBox && wideDrawerBox) {
+      expect(wideBookBox.x + wideBookBox.width).toBeLessThanOrEqual(wideOrderBox.x + 1);
+      expect(wideOrderBox.x + wideOrderBox.width).toBeLessThanOrEqual(wideDrawerBox.x + 1);
+    }
+
+    // Assistant reply renders inside CopilotMarkdown without raw ** markers and does not scroll the outer window
+    const scrollYBefore = await page.evaluate(() => window.scrollY);
+    await page.getByTestId('copilot-input').fill('BTC 시황 분석해 줘');
+    await page.getByTestId('copilot-send-btn').click();
+    const mdBlock = drawer.getByTestId('copilot-markdown').last();
+    await expect(mdBlock).toBeVisible();
+    await expect(mdBlock).not.toContainText('**');
+    const scrollYAfter = await page.evaluate(() => window.scrollY);
+    expect(scrollYAfter).toBe(scrollYBefore);
+
+    diagnostics.assertNoUnexpectedErrors();
+  });
 });

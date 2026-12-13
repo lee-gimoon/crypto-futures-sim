@@ -176,8 +176,9 @@ crypto-futures-sim/
 │           ├── components/
 │           │   ├── layout/          # TopNav, MarketTickerBar, FeedStatusBadge
 │           │   ├── chart/           # FuturesChart, CandleLegendBar, candle-legend.ts, price-lines.ts
-│           │   ├── orderbook/       # OrderBook, RecentTrades
-│           │   ├── order/           # OrderForm, LeverageModal
+│           │   ├── orderbook/       # OrderBook (필터/스프레드/잔량비율바), RecentTrades
+│           │   ├── order/           # OrderForm, OrderQtySlider, OrderTpSlSection, OrderPreviewPanel, LeverageModal
+│           │   ├── copilot/         # CopilotDrawer (Push 도킹/리사이즈), CopilotHeader, CopilotMarkdown, CopilotMessageItem, CopilotActionCard, CopilotSettingsPanel, useCopilotDocking
 │           │   ├── positions/       # PositionsTable, OpenOrdersTable, OrderHistoryTable, TradeHistoryTable, FundingHistoryTable, TpSlModal, AdjustMarginModal, ClosePositionModal
 │           │   └── common/          # ToastContainer, ConfirmModal, ProtectedRoute
 │           ├── pages/
@@ -619,8 +620,10 @@ export interface ApiErrorResponse {
   - X축(`timeScale.tickMarkFormatter`)·크로스헤어(`localization.timeFormatter`)·캔들 호버 오버레이(`CandleLegendBar`: OHLCV·등락률(%)·진폭)는 모두 로컬 시간(KST)으로 통일합니다.
 - **피드 상태 배지 (`FeedStatusBadge`)**:
   - `BINANCE_LIVE`(`실시간 (Binance)`), `SIMULATED_FALLBACK`(`시뮬레이션 (Simulated)`), `CONNECTING`(`연결 중 (Connecting)`), `DISCONNECTED`(`연결 끊김 (Disconnected)`) 4종 상태를 구분 표기합니다.
-- **주문·레버리지·TP/SL UX (`OrderForm`, `LeverageModal`, `TpSlModal`)**:
-  - `OrderForm`과 `LeverageModal`은 포지션 보유 시 `effectiveLeverage = currentPosition?.leverage ?? preference.leverage`를 기준으로 표시·미리보기·% 슬라이더를 계산하고, 포지션 보유 중 변경 시도 시 제한 안내 및 `409 POSITION_EXISTS` 에러를 노출합니다.
+- **반응형 거래 터미널 · 호가 · 주문 UX (`TradePage`, `OrderBook`, `OrderForm`, `LeverageModal`, `TpSlModal`)**:
+  - `TradePage`는 상단 워크스페이스의 실제 가용 너비(`ResizeObserver`)에 따라 자동 전환합니다: `>= 1140px`에서는 `[차트 | 호가·최근체결(260px) | 주문창(300px)]` 3컬럼, `760~1139px`(예: 노트북에서 AI 코파일럿 도킹 시)에서는 `[차트·호가·최근체결 통합 탭 | 주문창(300px)]` 2컬럼 압축(차트 언마운트 없이 유지), `< 760px`에서는 세로 스택으로 동작해 주문창과 AI 코파일럿이 겹치지 않습니다.
+  - `OrderBook`은 전체/매도만/매수만 보기 필터, 최우선 호가 스프레드, 하단 매수/매도 잔량 비율 바, 클릭 플래시 피드백을 제공합니다.
+  - `OrderForm`은 `OrderQtySlider`(0~100% 연속 슬라이더 + 25/50/75/100% 스냅), `OrderTpSlSection`(롱/숏 기준 방향별 빠른 `%` 프리셋), `OrderPreviewPanel`(최대 진입/청산 수량·예상 수수료·롱/숏 2열 분리 증거금/청산가 카드), 지정가 `현재가` 1클릭 채우기를 제공하며, `effectiveLeverage = currentPosition?.leverage ?? preference.leverage` 기준 계산 및 `409 POSITION_EXISTS` 안내를 유지합니다.
   - `TpSlModal`은 열려 있는 동안에도 `useMarketStore`의 실시간 `markPrice`를 구독해 `roundPrice(symbol, markPrice)` 기준으로 TP/SL 검증을 수행하되 사용자의 입력 필드는 리셋하지 않습니다.
 - **인증 라우팅 & 정적 에셋 (`ProtectedRoute`, `LoginPage`, `public/favicon.svg`)**:
   - `ProtectedRoute`는 미인증 시 `state={{ from: location }}`을 전달해 `/login`으로 이동하며, `auth-redirect.ts`가 내부 안전 경로를 검증해 로그인/회원가입 완료 후 원래 경로로 복귀합니다.
@@ -700,4 +703,4 @@ export interface ApiErrorResponse {
   - `apps/server/prisma/schema.prisma`: `UserCopilotPreference`, `CopilotSession`, `CopilotMessage` 모델
   - `apps/server/src/engine/trading-engine.ts`: `resetAccount()` 트랜잭션에서 해당 유저의 `PENDING` 코파일럿 액션 카드를 `EXPIRED`로 원자적 만료 처리
   - `apps/server/src/copilot/` & `routes/copilot.ts`: `CopilotMode = auto | live | mock` (`MARKET_MODE=mock` 또는 `GEMINI_API_KEY` 미설정 시 `MockCopilotProvider` 자동 폴백), Binance 공개 파생지표 API 클라이언트, 0ms 종목 미지정 선택지, 서버 하드 가드레일(`futures-math` 재계산 · 최대 레버리지/비중 · 반대 포지션 반전 · `LOW` 확신 보류 · `>1%` `PRICE_DRIFT` 재확인), SSE 스트리밍 및 유저별 분당/일일 Rate Limit
-  - `apps/web/src/components/copilot/`, `stores/copilot-store.ts`, `lib/copilot-sse.ts`: 전역 우측 슬라이드 드로어(`TopNav` + 우하단 플로팅 토글), 1클릭 승인/자동 실행 토글, 리스크 프리셋 패널, 출처 링크 및 선택지 칩 UI
+  - `apps/web/src/components/copilot/`, `stores/copilot-store.ts`, `lib/copilot-sse.ts`: 데스크톱 우측 Push 도킹 + 드래그 리사이즈(`320~560px`, 모바일 오버레이, `TopNav` 단일 토글), 마크다운 렌더링(`CopilotMarkdown`), 1클릭 승인/자동 실행 토글, 리스크 프리셋 패널, 출처 링크 및 선택지 칩 UI

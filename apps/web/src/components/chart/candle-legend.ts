@@ -1,6 +1,28 @@
 import type { CandleDto } from '@crypto-futures-sim/shared';
 import { TickMarkType, type BusinessDay, type Time } from 'lightweight-charts';
 
+export const DEFAULT_VISIBLE_CANDLES = 100;
+export const DEFAULT_RIGHT_OFFSET_RATIO = 0.35;
+export const DEFAULT_CHART_RIGHT_OFFSET = Math.round(
+  DEFAULT_VISIBLE_CANDLES * DEFAULT_RIGHT_OFFSET_RATIO,
+);
+
+export function calculateInitialVisibleRange(
+  candleCount: number,
+): { from: number; to: number } | null {
+  if (!Number.isFinite(candleCount) || candleCount <= 0) {
+    return null;
+  }
+  const visibleBars = Math.min(candleCount, DEFAULT_VISIBLE_CANDLES);
+  const rightOffset = Math.max(
+    4,
+    Math.round(visibleBars * DEFAULT_RIGHT_OFFSET_RATIO),
+  );
+  const from = Math.max(0, candleCount - visibleBars);
+  const to = candleCount - 1 + rightOffset;
+  return { from, to };
+}
+
 export interface CandleMetrics {
   change: number;
   changePercent: number;

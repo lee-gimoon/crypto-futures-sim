@@ -613,8 +613,15 @@ export interface PriceDriftDetailsDto {
   driftPercent: number;
 }
 
+export type CopilotQueryIntent =
+  | 'ACCOUNT_SETTING'
+  | 'POSITION_MANAGE'
+  | 'MARKET_BRIEFING'
+  | 'TRADE_STRATEGY';
+
 export type CopilotStreamEvent =
   | { type: 'stage'; stage: CopilotStage; label: string }
+  | { type: 'text_delta'; delta: string }
   | {
       type: 'message';
       sessionId: string;

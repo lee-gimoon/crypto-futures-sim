@@ -499,4 +499,43 @@ describe('OrderForm component', () => {
     expect(placeOrderSpy).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('order-form-error')).toHaveTextContent(/초과할 수 없/);
   });
+
+  it('supports continuous size slider, last-price fill, TP/SL % presets, and separated long/short previews', async () => {
+    const user = userEvent.setup();
+    renderOrderForm();
+
+    // Max open quantity displayed for authenticated user
+    expect(screen.getByTestId('order-max-qty')).toHaveTextContent('BTC');
+
+    // Click 50% button -> updates slider percent & separated long/short liquidation previews
+    await user.click(screen.getByTestId('order-pct-50'));
+    expect(screen.getByTestId('order-slider-percent')).toHaveTextContent('50%');
+    expect(screen.getByTestId('order-est-fee')).toHaveTextContent('USDT');
+    expect(screen.getByTestId('preview-long-margin')).not.toHaveTextContent('--');
+    expect(screen.getByTestId('preview-long-liq')).not.toHaveTextContent('-');
+    expect(screen.getByTestId('preview-short-liq')).not.toHaveTextContent('-');
+
+    // Limit mode last-price 1-click fill
+    await user.click(screen.getByTestId('order-type-LIMIT'));
+    const priceInput = screen.getByTestId('order-price-input') as HTMLInputElement;
+    await user.clear(priceInput);
+    await user.type(priceInput, '90000');
+    await user.click(screen.getByTestId('order-fill-last-price'));
+    expect(priceInput.value).toBe('95000.0');
+
+    // TP/SL quick % presets respect LONG vs SHORT direction
+    await user.click(screen.getByTestId('tpsl-toggle'));
+    await user.click(screen.getByTestId('tp-preset-5'));
+    await user.click(screen.getByTestId('sl-preset-3'));
+    const tpInput = screen.getByTestId('order-tp-input') as HTMLInputElement;
+    const slInput = screen.getByTestId('order-sl-input') as HTMLInputElement;
+    expect(Number(tpInput.value)).toBeGreaterThan(95_000);
+    expect(Number(slInput.value)).toBeLessThan(95_000);
+
+    await user.click(screen.getByTestId('tpsl-preset-side-SHORT'));
+    await user.click(screen.getByTestId('tp-preset-5'));
+    await user.click(screen.getByTestId('sl-preset-3'));
+    expect(Number(tpInput.value)).toBeLessThan(95_000);
+    expect(Number(slInput.value)).toBeGreaterThan(95_000);
+  });
 });
