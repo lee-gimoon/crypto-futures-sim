@@ -11,6 +11,7 @@ import {
   type CopilotConfidence,
   type CopilotMessageRole,
   type CopilotPreferenceDto,
+  type CopilotQueryIntent,
   type CopilotRuntimeSource,
   type CopilotSourceDto,
   type CopilotStage,
@@ -32,6 +33,9 @@ export interface CopilotAnalysisContext {
   prompt: string;
   symbol: SymbolCode;
   choiceKind?: CopilotChoiceKind;
+  queryIntent?: CopilotQueryIntent;
+  useWebSearch?: boolean;
+  step1FocusInstruction?: string;
   feedSource: FeedSource;
   ticker: MarketTickerDto;
   orderbook: OrderBookDto;
@@ -81,6 +85,7 @@ export interface CopilotProviderResult {
 
 export interface CopilotProviderHooks {
   onStage?: (stage: CopilotStage, label: string) => void;
+  onTextDelta?: (delta: string) => void;
   signal?: AbortSignal;
 }
 

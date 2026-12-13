@@ -20,8 +20,9 @@ import { useAuthStore } from '../../stores/auth-store';
 import { useMarketStore } from '../../stores/market-store';
 import { useTradingStore } from '../../stores/trading-store';
 import { LeverageModal } from './LeverageModal';
-
-const PCT_OPTIONS = [25, 50, 75, 100] as const;
+import { OrderPreviewPanel } from './OrderPreviewPanel';
+import { OrderQtySlider } from './OrderQtySlider';
+import { OrderTpSlSection } from './OrderTpSlSection';
 
 function formatUsdtInputValue(notional: number): string {
   if (!Number.isFinite(notional) || notional <= 0) return '0';
@@ -53,6 +54,7 @@ export function OrderForm() {
 
   const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('MARKET');
   const [limitPriceInput, setLimitPriceInput] = useState<string>('');
+  const [priceHighlighted, setPriceHighlighted] = useState<boolean>(false);
   const [qtyInput, setQtyInput] = useState<string>('');
   const [qtyUnit, setQtyUnit] = useState<'BASE' | 'USDT'>('BASE');
   const [reduceOnly, setReduceOnly] = useState<boolean>(false);
@@ -67,6 +69,7 @@ export function OrderForm() {
 
   const marginMenuRef = useRef<HTMLDivElement | null>(null);
   const lastAppliedSeqRef = useRef<number>(selectedOrderPrice?.seq ?? 0);
+  const priceHighlightTimerRef = useRef<number | null>(null);
 
   const referencePrice =
     ticker?.markPrice ?? ticker?.lastPrice ?? spec.defaultReferencePrice;
@@ -84,6 +87,14 @@ export function OrderForm() {
       ? parsedQtyRaw
       : notionalToQuantity(activeSymbol, parsedQtyRaw, effectivePrice);
   }, [parsedQtyRaw, qtyUnit, activeSymbol, effectivePrice]);
+
+  useEffect(() => {
+    return () => {
+      if (priceHighlightTimerRef.current !== null) {
+        window.clearTimeout(priceHighlightTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setFormError(null);
@@ -108,9 +119,7 @@ export function OrderForm() {
       }
     };
     document.addEventListener('pointerdown', handlePointerDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-    };
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [marginMenuOpen]);
 
   useEffect(() => {
@@ -127,26 +136,60 @@ export function OrderForm() {
       roundPrice(activeSymbol, selectedOrderPrice.price).toFixed(spec.priceDecimals),
     );
     setFormError(null);
+    setPriceHighlighted(true);
+    if (priceHighlightTimerRef.current !== null) {
+      window.clearTimeout(priceHighlightTimerRef.current);
+    }
+    priceHighlightTimerRef.current = window.setTimeout(() => {
+      setPriceHighlighted(false);
+      priceHighlightTimerRef.current = null;
+    }, 600);
   }, [selectedOrderPrice, activeSymbol, spec.priceDecimals]);
 
   const availableBalance = account?.availableBalance ?? 0;
+  const sliderPrice =
+    orderType === 'MARKET' ? roundedReferencePrice : effectivePrice;
 
-  const longPreview = useMemo(
+  const maxQty = useMemo(
     () =>
-      calculateOrderPreview({
+      calculateSliderOrderQuantity({
         symbol: activeSymbol,
-        side: 'BUY',
-        type: orderType,
-        marginMode: preference.marginMode,
-        leverage: effectiveLeverage,
-        price: effectivePrice,
-        referencePrice,
-        quantity: effectiveQty,
-        reduceOnly,
         availableBalance,
-        account,
+        price: sliderPrice,
+        leverage: effectiveLeverage,
+        percent: 100,
+        reduceOnly,
         currentPosition,
       }),
+    [
+      activeSymbol,
+      availableBalance,
+      sliderPrice,
+      effectiveLeverage,
+      reduceOnly,
+      currentPosition,
+    ],
+  );
+
+  const sliderPercent = useMemo(() => {
+    if (maxQty <= 0 || effectiveQty <= 0) return 0;
+    return Math.min(100, Math.max(0, Math.round((effectiveQty / maxQty) * 100)));
+  }, [effectiveQty, maxQty]);
+
+  const previewBase = useMemo(
+    () => ({
+      symbol: activeSymbol,
+      type: orderType,
+      marginMode: preference.marginMode,
+      leverage: effectiveLeverage,
+      price: effectivePrice,
+      referencePrice,
+      quantity: effectiveQty,
+      reduceOnly,
+      availableBalance,
+      account,
+      currentPosition,
+    }),
     [
       activeSymbol,
       orderType,
@@ -162,35 +205,14 @@ export function OrderForm() {
     ],
   );
 
+  const longPreview = useMemo(
+    () => calculateOrderPreview({ ...previewBase, side: 'BUY' }),
+    [previewBase],
+  );
+
   const shortPreview = useMemo(
-    () =>
-      calculateOrderPreview({
-        symbol: activeSymbol,
-        side: 'SELL',
-        type: orderType,
-        marginMode: preference.marginMode,
-        leverage: effectiveLeverage,
-        price: effectivePrice,
-        referencePrice,
-        quantity: effectiveQty,
-        reduceOnly,
-        availableBalance,
-        account,
-        currentPosition,
-      }),
-    [
-      activeSymbol,
-      orderType,
-      preference.marginMode,
-      effectiveLeverage,
-      effectivePrice,
-      referencePrice,
-      effectiveQty,
-      reduceOnly,
-      availableBalance,
-      account,
-      currentPosition,
-    ],
+    () => calculateOrderPreview({ ...previewBase, side: 'SELL' }),
+    [previewBase],
   );
 
   const handleMarginModeSelect = async (mode: MarginMode) => {
@@ -235,9 +257,12 @@ export function OrderForm() {
     }
   };
 
-  const handlePercentClick = (percent: number) => {
-    const sliderPrice =
-      orderType === 'MARKET' ? roundedReferencePrice : effectivePrice;
+  const handlePercentChange = (percent: number) => {
+    if (percent <= 0) {
+      setQtyInput('');
+      setFormError(null);
+      return;
+    }
     const qty = calculateSliderOrderQuantity({
       symbol: activeSymbol,
       availableBalance,
@@ -259,13 +284,11 @@ export function OrderForm() {
   const handleUnitToggle = (nextUnit: 'BASE' | 'USDT') => {
     if (nextUnit === qtyUnit) return;
     if (effectiveQty > 0) {
-      if (nextUnit === 'USDT') {
-        setQtyInput(
-          formatUsdtInputValue(quantityToNotional(effectiveQty, effectivePrice)),
-        );
-      } else {
-        setQtyInput(effectiveQty.toFixed(spec.qtyDecimals));
-      }
+      setQtyInput(
+        nextUnit === 'USDT'
+          ? formatUsdtInputValue(quantityToNotional(effectiveQty, effectivePrice))
+          : effectiveQty.toFixed(spec.qtyDecimals),
+      );
     }
     setQtyUnit(nextUnit);
   };
@@ -277,10 +300,8 @@ export function OrderForm() {
       return;
     }
 
-    const tpVal =
-      enableTpSl && tpInput.trim() !== '' ? Number(tpInput) : null;
-    const slVal =
-      enableTpSl && slInput.trim() !== '' ? Number(slInput) : null;
+    const tpVal = enableTpSl && tpInput.trim() !== '' ? Number(tpInput) : null;
+    const slVal = enableTpSl && slInput.trim() !== '' ? Number(slInput) : null;
 
     if (enableTpSl && tpInput.trim() !== '' && !Number.isFinite(tpVal)) {
       setFormError('익절가(TP) 숫자를 올바르게 입력해 주세요.');
@@ -348,7 +369,7 @@ export function OrderForm() {
   };
 
   return (
-    <aside className="flex h-full flex-col rounded-lg border border-[#2B3139] bg-[#161A1E] p-3.5">
+    <aside className="flex h-full flex-col rounded-lg border border-[#2B3139] bg-[#161A1E] p-3">
       <div className="relative flex items-center gap-2">
         <div ref={marginMenuRef} className="relative flex-1">
           <button
@@ -368,30 +389,21 @@ export function OrderForm() {
 
           {marginMenuOpen && (
             <div className="absolute left-0 top-full z-30 mt-1 w-full rounded-lg border border-[#2B3139] bg-[#1E2329] p-1 shadow-xl">
-              <button
-                type="button"
-                data-testid="margin-mode-ISOLATED"
-                onClick={() => void handleMarginModeSelect('ISOLATED')}
-                className={`block w-full rounded px-2.5 py-1.5 text-left text-xs transition ${
-                  preference.marginMode === 'ISOLATED'
-                    ? 'bg-[#2B3139] font-semibold text-[#F0B90B]'
-                    : 'text-[#EAECEF] hover:bg-[#2B3139]'
-                }`}
-              >
-                격리 (Isolated)
-              </button>
-              <button
-                type="button"
-                data-testid="margin-mode-CROSS"
-                onClick={() => void handleMarginModeSelect('CROSS')}
-                className={`block w-full rounded px-2.5 py-1.5 text-left text-xs transition ${
-                  preference.marginMode === 'CROSS'
-                    ? 'bg-[#2B3139] font-semibold text-[#F0B90B]'
-                    : 'text-[#EAECEF] hover:bg-[#2B3139]'
-                }`}
-              >
-                교차 (Cross)
-              </button>
+              {(['ISOLATED', 'CROSS'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`margin-mode-${mode}`}
+                  onClick={() => void handleMarginModeSelect(mode)}
+                  className={`block w-full rounded px-2.5 py-1.5 text-left text-xs transition ${
+                    preference.marginMode === mode
+                      ? 'bg-[#2B3139] font-semibold text-[#F0B90B]'
+                      : 'text-[#EAECEF] hover:bg-[#2B3139]'
+                  }`}
+                >
+                  {mode === 'ISOLATED' ? '격리 (Isolated)' : '교차 (Cross)'}
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -410,7 +422,7 @@ export function OrderForm() {
         </button>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 rounded-lg bg-[#0B0E11] p-1">
+      <div className="mt-2.5 grid grid-cols-2 rounded-lg bg-[#0B0E11] p-1">
         <button
           type="button"
           data-testid="order-type-LIMIT"
@@ -444,7 +456,7 @@ export function OrderForm() {
         </button>
       </div>
 
-      <div className="mt-3 flex items-center justify-between text-xs">
+      <div className="mt-2.5 flex items-center justify-between text-xs">
         <span className="text-[#848E9C]">가용 잔고 (Available)</span>
         <span
           data-testid="available-balance"
@@ -454,11 +466,25 @@ export function OrderForm() {
         </span>
       </div>
 
-      <div className="mt-3 space-y-2.5">
+      <div className="mt-2.5 space-y-2.5">
         <div>
-          <label className="mb-1 block text-[11px] text-[#848E9C]">
-            가격 ({spec.quoteAsset})
-          </label>
+          <div className="mb-1 flex items-center justify-between text-[11px] text-[#848E9C]">
+            <label>가격 ({spec.quoteAsset})</label>
+            {orderType === 'LIMIT' && (
+              <button
+                type="button"
+                data-testid="order-fill-last-price"
+                onClick={() =>
+                  setLimitPriceInput(
+                    roundedReferencePrice.toFixed(spec.priceDecimals),
+                  )
+                }
+                className="text-[10px] font-medium text-[#F0B90B] hover:underline"
+              >
+                현재가
+              </button>
+            )}
+          </div>
           {orderType === 'LIMIT' ? (
             <input
               type="number"
@@ -467,7 +493,11 @@ export function OrderForm() {
               placeholder={formatPrice(referencePrice, activeSymbol)}
               value={limitPriceInput}
               onChange={(e) => setLimitPriceInput(e.target.value)}
-              className="w-full rounded-lg border border-[#2B3139] bg-[#0B0E11] px-3 py-2 text-xs text-[#EAECEF] tabular-nums focus:border-[#F0B90B] focus:outline-none"
+              className={`w-full rounded-lg border bg-[#0B0E11] px-2.5 py-2 text-xs text-[#EAECEF] tabular-nums transition focus:border-[#F0B90B] focus:outline-none ${
+                priceHighlighted
+                  ? 'border-[#F0B90B] ring-1 ring-[#F0B90B]/60'
+                  : 'border-[#2B3139]'
+              }`}
             />
           ) : (
             <input
@@ -475,7 +505,7 @@ export function OrderForm() {
               readOnly
               data-testid="order-price-input"
               value={`시장가 (${formatPrice(referencePrice, activeSymbol)})`}
-              className="w-full cursor-not-allowed rounded-lg border border-[#2B3139] bg-[#0B0E11]/60 px-3 py-2 text-xs text-[#848E9C] tabular-nums"
+              className="w-full cursor-not-allowed rounded-lg border border-[#2B3139] bg-[#0B0E11]/60 px-2.5 py-2 text-xs text-[#848E9C] tabular-nums"
             />
           )}
         </div>
@@ -516,125 +546,44 @@ export function OrderForm() {
             placeholder={qtyUnit === 'BASE' ? `최소 ${spec.minQty}` : '최소 5 USDT'}
             value={qtyInput}
             onChange={(e) => setQtyInput(e.target.value)}
-            className="w-full rounded-lg border border-[#2B3139] bg-[#0B0E11] px-3 py-2 text-xs text-[#EAECEF] tabular-nums focus:border-[#F0B90B] focus:outline-none"
+            className="w-full rounded-lg border border-[#2B3139] bg-[#0B0E11] px-2.5 py-2 text-xs text-[#EAECEF] tabular-nums focus:border-[#F0B90B] focus:outline-none"
           />
         </div>
 
-        <div className="grid grid-cols-4 gap-1.5">
-          {PCT_OPTIONS.map((pct) => (
-            <button
-              key={pct}
-              type="button"
-              data-testid={`order-pct-${pct}`}
-              onClick={() => handlePercentClick(pct)}
-              className="rounded border border-[#2B3139] bg-[#0B0E11] py-1 text-[11px] font-medium text-[#848E9C] tabular-nums transition hover:border-[#F0B90B]/60 hover:text-[#EAECEF]"
-            >
-              {pct}%
-            </button>
-          ))}
-        </div>
+        <OrderQtySlider
+          percent={sliderPercent}
+          disabled={!isAuthenticated && maxQty <= 0}
+          onChangePercent={handlePercentChange}
+        />
 
-        <div className="flex items-center justify-between pt-1">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#848E9C]">
-            <input
-              type="checkbox"
-              data-testid="reduce-only-checkbox"
-              checked={reduceOnly}
-              onChange={(e) => setReduceOnly(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#2B3139] accent-[#F0B90B]"
-            />
-            <span>청산 전용 (Reduce-Only)</span>
-          </label>
-
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#848E9C]">
-            <input
-              type="checkbox"
-              data-testid="tpsl-toggle"
-              checked={enableTpSl}
-              onChange={(e) => setEnableTpSl(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#2B3139] accent-[#F0B90B]"
-            />
-            <span>TP / SL</span>
-          </label>
-        </div>
-
-        {enableTpSl && (
-          <div className="grid grid-cols-2 gap-2 rounded-lg border border-[#2B3139] bg-[#0B0E11]/70 p-2">
-            <div>
-              <label className="mb-1 block text-[10px] text-[#0ECB81]">
-                익절가 (TP)
-              </label>
-              <input
-                type="number"
-                step={spec.tickSize}
-                data-testid="order-tp-input"
-                placeholder="TP 가격"
-                value={tpInput}
-                onChange={(e) => setTpInput(e.target.value)}
-                className="w-full rounded border border-[#2B3139] bg-[#161A1E] px-2 py-1 text-xs text-[#EAECEF] tabular-nums focus:border-[#0ECB81] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[10px] text-[#F6465D]">
-                손절가 (SL)
-              </label>
-              <input
-                type="number"
-                step={spec.tickSize}
-                data-testid="order-sl-input"
-                placeholder="SL 가격"
-                value={slInput}
-                onChange={(e) => setSlInput(e.target.value)}
-                className="w-full rounded border border-[#2B3139] bg-[#161A1E] px-2 py-1 text-xs text-[#EAECEF] tabular-nums focus:border-[#F6465D] focus:outline-none"
-              />
-            </div>
-          </div>
-        )}
+        <OrderTpSlSection
+          symbol={activeSymbol}
+          referencePrice={effectivePrice}
+          reduceOnly={reduceOnly}
+          enabled={enableTpSl}
+          tpInput={tpInput}
+          slInput={slInput}
+          onToggleReduceOnly={setReduceOnly}
+          onToggleTpSl={setEnableTpSl}
+          onTpChange={setTpInput}
+          onSlChange={setSlInput}
+        />
       </div>
 
-      <div className="mt-3 space-y-1 rounded-lg border border-[#2B3139] bg-[#0B0E11] p-2.5 text-[11px] tabular-nums">
-        <div className="flex justify-between">
-          <span className="text-[#848E9C]">예상 명목가 (Notional)</span>
-          <span className="text-[#EAECEF]">
-            {longPreview.notional > 0 ? `${formatUsdt(longPreview.notional)} USDT` : '--'}
-          </span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-[#848E9C]">예상 필요증거금 (Margin)</span>
-          <span
-            className={
-              longPreview.hasInsufficientMargin
-                ? 'font-semibold text-[#F6465D]'
-                : 'text-[#EAECEF]'
-            }
-          >
-            {longPreview.requiredMargin > 0
-              ? `${formatUsdt(longPreview.requiredMargin)} USDT`
-              : '--'}
-          </span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-[#848E9C]">예상 청산가 (롱 / 숏)</span>
-          <span className="text-[#EAECEF]">
-            <span className="text-[#0ECB81]">
-              {longPreview.estimatedLiquidationPrice !== null
-                ? formatPrice(longPreview.estimatedLiquidationPrice, activeSymbol)
-                : '-'}
-            </span>
-            {' / '}
-            <span className="text-[#F6465D]">
-              {shortPreview.estimatedLiquidationPrice !== null
-                ? formatPrice(shortPreview.estimatedLiquidationPrice, activeSymbol)
-                : '-'}
-            </span>
-          </span>
-        </div>
-      </div>
+      <OrderPreviewPanel
+        symbol={activeSymbol}
+        orderType={orderType}
+        reduceOnly={reduceOnly}
+        maxQty={maxQty}
+        isAuthenticated={isAuthenticated}
+        longPreview={longPreview}
+        shortPreview={shortPreview}
+      />
 
       {formError && (
         <div
           data-testid="order-form-error"
-          className="mt-2.5 rounded-md border border-[#F6465D]/40 bg-[#F6465D]/10 px-2.5 py-1.5 text-xs text-[#F6465D]"
+          className="mt-2 rounded-md border border-[#F6465D]/40 bg-[#F6465D]/10 px-2.5 py-1.5 text-xs text-[#F6465D]"
         >
           {formError}
         </div>
@@ -646,18 +595,24 @@ export function OrderForm() {
           data-testid="submit-long-btn"
           disabled={isSubmitting}
           onClick={() => void handleSubmit('BUY')}
-          className="rounded-lg bg-[#0ECB81] py-2.5 text-xs font-bold text-[#0B0E11] transition hover:bg-[#0ECB81]/90 disabled:opacity-50"
+          className="flex flex-col items-center justify-center rounded-lg bg-[#0ECB81] py-2 text-xs font-bold text-[#0B0E11] transition hover:bg-[#0ECB81]/90 disabled:opacity-50"
         >
-          롱 매수 (Long)
+          <span>롱 매수 (Long)</span>
+          {reduceOnly && (
+            <span className="text-[10px] font-semibold opacity-80">숏 청산</span>
+          )}
         </button>
         <button
           type="button"
           data-testid="submit-short-btn"
           disabled={isSubmitting}
           onClick={() => void handleSubmit('SELL')}
-          className="rounded-lg bg-[#F6465D] py-2.5 text-xs font-bold text-white transition hover:bg-[#F6465D]/90 disabled:opacity-50"
+          className="flex flex-col items-center justify-center rounded-lg bg-[#F6465D] py-2 text-xs font-bold text-white transition hover:bg-[#F6465D]/90 disabled:opacity-50"
         >
-          숏 매도 (Short)
+          <span>숏 매도 (Short)</span>
+          {reduceOnly && (
+            <span className="text-[10px] font-semibold opacity-85">롱 청산</span>
+          )}
         </button>
       </div>
 

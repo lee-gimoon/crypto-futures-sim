@@ -23,11 +23,11 @@
   - 실시간 마크가/체결가 기반 지정가 자동 체결, OCO TP/SL 트리거, 격리/교차 자동 강제청산
   - 유저별 비동기 직렬화 락(`UserLock`) + Prisma `$transaction` 기반 동시성 안전 처리
 - **프로 트레이딩 UI & 분석**
-  - `/trade/:symbol`: 3컬럼 다크 트레이딩 터미널, TradingView Lightweight Charts (KST 시간축, 호버 캔들 OHLCV · 등락률(%) · 진폭 표시, 진입가 · 청산가 · TP/SL 실시간 수평선), 클릭 입력 호가창, 포지션/주문 관리 탭
+  - `/trade/:symbol`: 가용 너비 기반 반응형 다크 트레이딩 터미널(와이드 3컬럼 · AI 코파일럿 병행 시 호가 탭 자동 압축), TradingView Lightweight Charts (KST 시간축, 호버 캔들 OHLCV · 등락률(%) · 진폭 표시, 진입가 · 청산가 · TP/SL 실시간 수평선), 보기 필터·스프레드·매수/매도 잔량 비율 바가 포함된 호가창, 0~100% 연속 슬라이더·빠른 TP/SL `%` 프리셋·롱/숏 분리 미리보기를 갖춘 주문창, 포지션/주문 관리 탭
   - `/portfolio`: 총자산 · uPnL · 실현손익 · ROI% · 승률 · Profit Factor · KST 수익 곡선(Equity Curve) · 원장 내역
   - `/leaderboard`: 전체 등록 유저 실시간 마크가 반영 수익률(`ROI%`) · 실현손익 · 승률 랭킹
 - **AI 트레이딩 코파일럿 (AI Trading Copilot)**
-  - 전역 우측 슬라이드 드로어(`TopNav` · 우하단 플로팅 토글)에서 자연어 시황 분석 및 선물 매매 실행(SSE 실시간 진행 상태 표시)
+  - 데스크톱 우측 Push 도킹 + 드래그 리사이즈(`TopNav` 단일 토글, 모바일 오버레이)에서 자연어 시황 분석 및 선물 매매 실행(SSE 실시간 진행 상태 · 마크다운 렌더링 표시)
   - 실시간 `MarketHub` 시세 · 서버 기술지표(`EMA`/`RSI`/`ATR`/지지·저항/호가 불균형) · Binance 공개 파생지표(OI · 롱/숏 비율 · 테이커 비율) · Google Gemini API(`@google/genai`) + Google Search Grounding 2-스텝 파이프라인 (`COPILOT_MODE=auto`에서 키 미설정/`MARKET_MODE=mock` 시 결정적 `MockCopilotProvider` 자동 폴백)
   - 종목 미지정 시 0ms `[BTCUSDT]/[ETHUSDT]/[SOLUSDT]` 선택지 칩, `LOW` 확신 시 `[관망 유지]/[조건부 지정가]/[소액 시장가]` 보류 선택지
   - 서버 `futures-math` 재계산 및 하드 가드레일(최대 레버리지·1회 최대 비중·반대 포지션 반전·시세 >1% 급변 `PRICE_DRIFT` 재확인), 1클릭 승인 카드 & 자동 실행 토글, 유저별 리스크 프리셋·대화 세션 SQLite 영속화 및 계좌 리셋 시 `PENDING` 카드 자동 만료(`EXPIRED`)
@@ -104,9 +104,27 @@ npm run db:push
 > `npm run db:push`는 실행 환경 변수 > `apps/server/.env` > 루트 `.env` 순으로 `DATABASE_URL`을 해석합니다. `DATABASE_URL="file:./dev.db"`는 `apps/server/prisma/schema.prisma` 위치(`apps/server/prisma/dev.db`) 기준으로 생성됩니다.
 
 ### 4. 개발 서버 실행
+
+#### 기본 실행 (AI 코파일럿 Mock 모드 / `.env` 설정 사용)
 ```bash
 npm run dev
 ```
+
+#### Gemini Live 모드로 실행 (`.env`에 API 키를 저장하지 않고 실행)
+`.env`의 `GEMINI_API_KEY`는 비워 두고, 실행 시 터미널 세션 환경 변수로만 API 키를 전달하면 파일에 비밀키를 남기지 않고 실제 **Gemini Live** 코파일럿을 실행할 수 있습니다. *(셸 환경 변수가 `.env`보다 우선 적용됩니다.)*
+
+```powershell
+# Windows (PowerShell)
+$env:GEMINI_API_KEY="여기에_복사한_키"
+npm run dev
+```
+
+```bash
+# macOS / Linux
+GEMINI_API_KEY="여기에_복사한_키" npm run dev
+```
+
+> 모델명을 바꾸고 싶다면 `.env`의 `GEMINI_MODEL`에 지정하거나, 실행 전 `$env:GEMINI_MODEL="gemini-4-hydrogen"`(PowerShell)처럼 함께 설정하면 됩니다.
 
 실행 후 아래 주소로 접속합니다:
 - **프론트엔드:** `http://localhost:5173`
@@ -124,7 +142,7 @@ npm run dev
 | `MARKET_MODE` | `auto` | 시세 모드: `auto`(실시간 우선 + 자동 폴백), `live`(Binance 강제), `mock`(시뮬레이션) |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin |
 | `COPILOT_MODE` | `auto` | AI 코파일럿 모드: `auto`(`MARKET_MODE=mock` 또는 키 미설정 시 Mock 폴백), `live`(Gemini API 필수), `mock`(결정적 Mock) |
-| `GEMINI_API_KEY` | `""` *(선택)* | Google AI Studio 발급 Gemini API 키 (서버 `.env` 전용, 클라이언트 비노출) |
+| `GEMINI_API_KEY` | `""` *(선택)* | Google AI Studio 발급 Gemini API 키 (서버 환경 변수 · `.env` 전용, 클라이언트 비노출) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini 2-스텝 파이프라인 모델명 |
 | `COPILOT_RATE_LIMIT_PER_MINUTE` | `6` | 유저별 분당 코파일럿 메시지 호출 상한 (`1..60`) |
 | `COPILOT_DAILY_LIMIT` | `60` | 유저별 UTC 일일 코파일럿 메시지 호출 상한 (`1..1000`) |

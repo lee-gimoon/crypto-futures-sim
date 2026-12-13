@@ -33,7 +33,7 @@ export function MarketTickerBar() {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2B3139] bg-[#161A1E] px-4 py-2">
       <div className="flex flex-wrap items-center gap-4">
-        <div className="flex items-center gap-1 rounded-lg bg-[#0B0E11] p-1">
+        <div className="flex items-center gap-1.5 rounded-lg bg-[#0B0E11] p-1">
           {SYMBOLS.map((sym) => {
             const isActive = sym === activeSymbol;
             const symTicker = tickers[sym];
@@ -43,16 +43,20 @@ export function MarketTickerBar() {
                 key={sym}
                 type="button"
                 data-testid={`symbol-tab-${sym}`}
+                aria-pressed={isActive}
                 onClick={() => handleSelectSymbol(sym)}
-                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition ${
                   isActive
-                    ? 'bg-[#1E2329] text-[#F0B90B]'
-                    : 'text-[#848E9C] hover:text-[#EAECEF]'
+                    ? 'border-[#F0B90B]/50 bg-[#1E2329] text-[#F0B90B] shadow-sm'
+                    : 'border-[#2B3139]/70 bg-[#161A1E] text-[#848E9C] hover:border-[#474D57] hover:bg-[#1E2329] hover:text-[#EAECEF]'
                 }`}
               >
                 <span>{sym}</span>
                 {symPct !== undefined && (
-                  <span className={`text-[11px] tabular-nums ${getPnlColorClass(symPct)}`}>
+                  <span
+                    data-testid={`symbol-tab-pct-${sym}`}
+                    className={`text-[11px] tabular-nums ${getPnlColorClass(symPct)}`}
+                  >
                     {formatPercent(symPct, 2, true)}
                   </span>
                 )}

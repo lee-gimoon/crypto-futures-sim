@@ -25,17 +25,28 @@ export type GeminiGenerateFn = (
   req: GeminiContentRequest,
 ) => Promise<GenerateContentResponse>;
 
+export type GeminiGenerateStreamFn = (
+  req: GeminiContentRequest,
+) => Promise<AsyncIterable<GenerateContentResponse>>;
+
 export interface GeminiCopilotProviderOptions {
   apiKey: string;
   model: string;
   generateContent?: GeminiGenerateFn;
+  generateContentStream?: GeminiGenerateStreamFn;
 }
 
-const STEP1_SYSTEM_INSTRUCTION = [
+const STEP1_WEB_SYSTEM_INSTRUCTION = [
   '당신은 암호화폐 USDT-M 선물 모의투자 학습용 AI 트레이딩 코파일럿입니다.',
   '제공된 실시간 Binance 시세·기술지표·파생지표와 Google Search 최신 시황을 종합해 한국어로 간결하고 객관적인 브리핑을 작성하세요.',
   '근거 없는 가격을 지어내지 말고, 제공된 현재 마크가·지표·검색 결과만 사용하세요.',
   '반드시 모의투자 학습 참고용임을 전제로 리스크(변동성, 청산 위험, 펀딩비)를 함께 언급하세요.',
+].join('\n');
+
+const STEP1_ACCOUNT_SYSTEM_INSTRUCTION = [
+  '당신은 암호화폐 USDT-M 선물 모의투자 학습용 AI 트레이딩 코파일럿입니다.',
+  '제공된 실시간 시세·계좌 잔고·오픈 포지션·미체결 주문·리스크 한도만 근거로 한국어로 간결하고 명확하게 안내하세요.',
+  '근거 없는 수치나 외부 추측을 지어내지 말고, 모의투자 학습 참고용임을 전제로 핵심 리스크를 함께 짚어주세요.',
 ].join('\n');
 
 const STEP2_SYSTEM_INSTRUCTION = [
@@ -142,17 +153,21 @@ export class GeminiCopilotProvider implements CopilotProvider {
   private readonly apiKey: string;
   private readonly model: string;
   private readonly generateContentFn: GeminiGenerateFn | null;
+  private readonly generateContentStreamFn: GeminiGenerateStreamFn | null;
 
   constructor(options: GeminiCopilotProviderOptions) {
     this.apiKey = options.apiKey.trim();
     this.model = options.model;
-    if (options.generateContent) {
-      this.generateContentFn = options.generateContent;
+    if (options.generateContent || options.generateContentStream) {
+      this.generateContentFn = options.generateContent ?? null;
+      this.generateContentStreamFn = options.generateContentStream ?? null;
     } else if (this.apiKey.length > 0) {
       const ai = new GoogleGenAI({ apiKey: this.apiKey });
       this.generateContentFn = (req) => ai.models.generateContent(req);
+      this.generateContentStreamFn = (req) => ai.models.generateContentStream(req);
     } else {
       this.generateContentFn = null;
+      this.generateContentStreamFn = null;
     }
   }
 
@@ -165,13 +180,45 @@ export class GeminiCopilotProvider implements CopilotProvider {
   }
 
   isConfigured(): boolean {
-    return this.generateContentFn !== null;
+    return this.generateContentFn !== null || this.generateContentStreamFn !== null;
   }
 
-  async analyzeAndPlan(
-    context: CopilotAnalysisContext,
+  private async runStep1Analysis(
+    req: GeminiContentRequest,
+    symbol: string,
     hooks?: CopilotProviderHooks,
-  ): Promise<CopilotProviderResult> {
+  ): Promise<{ analysisText: string; sources: CopilotSourceDto[] }> {
+    if (this.generateContentStreamFn) {
+      const stream = await this.generateContentStreamFn(req);
+      const chunks: string[] = [];
+      const sources: CopilotSourceDto[] = [];
+      const seenUrls = new Set<string>();
+
+      for await (const chunk of stream) {
+        if (hooks?.signal?.aborted) {
+          throw new Error('Request aborted');
+        }
+        const delta = chunk.text ?? '';
+        if (delta.length > 0) {
+          chunks.push(delta);
+          hooks?.onTextDelta?.(delta);
+        }
+        for (const src of extractGroundingSources(chunk)) {
+          if (!seenUrls.has(src.url) && sources.length < 6) {
+            seenUrls.add(src.url);
+            sources.push(src);
+          }
+        }
+      }
+
+      const combined = chunks.join('').trim();
+      return {
+        analysisText:
+          combined || `${symbol} 실시간 데이터를 기준으로 분석을 완료했습니다.`,
+        sources,
+      };
+    }
+
     if (!this.generateContentFn) {
       throw new AppError(
         503,
@@ -180,29 +227,67 @@ export class GeminiCopilotProvider implements CopilotProvider {
       );
     }
 
+    const resp = await this.generateContentFn(req);
+    const analysisText =
+      resp.text?.trim() || `${symbol} 실시간 데이터를 기준으로 분석을 완료했습니다.`;
+    hooks?.onTextDelta?.(analysisText);
+    return {
+      analysisText,
+      sources: extractGroundingSources(resp),
+    };
+  }
+
+  async analyzeAndPlan(
+    context: CopilotAnalysisContext,
+    hooks?: CopilotProviderHooks,
+  ): Promise<CopilotProviderResult> {
+    if (!this.isConfigured()) {
+      throw new AppError(
+        503,
+        'COPILOT_UNAVAILABLE',
+        'GEMINI_API_KEY가 설정되지 않아 Gemini Live 모드를 사용할 수 없습니다.',
+      );
+    }
+
     const contextJson = buildContextSummaryText(context);
+    const useWebSearch = context.useWebSearch ?? true;
+    const focusInstruction =
+      context.step1FocusInstruction ??
+      '위 데이터와 최신 웹 시황 검색 결과를 결합해 한국어로 핵심 분석 브리핑(5~8줄)을 작성하세요.';
 
     const step1Prompt = [
       `사용자 요청: ${context.prompt}`,
       `대상 심볼: ${context.symbol}`,
       '실시간 시장·계좌 컨텍스트:',
       contextJson,
-      '위 데이터와 최신 웹 시황 검색 결과를 결합해 한국어로 핵심 분석 브리핑(5~8줄)을 작성하세요.',
+      focusInstruction,
     ].join('\n\n');
 
-    let step1Response: GenerateContentResponse;
+    let analysisText: string;
+    let sources: CopilotSourceDto[];
     try {
-      step1Response = await this.generateContentFn({
-        model: this.model,
-        contents: step1Prompt,
-        config: {
-          systemInstruction: STEP1_SYSTEM_INSTRUCTION,
-          tools: [{ googleSearch: {} }],
-          ...(hooks?.signal ? { abortSignal: hooks.signal } : {}),
+      const step1Result = await this.runStep1Analysis(
+        {
+          model: this.model,
+          contents: step1Prompt,
+          config: {
+            systemInstruction: useWebSearch
+              ? STEP1_WEB_SYSTEM_INSTRUCTION
+              : STEP1_ACCOUNT_SYSTEM_INSTRUCTION,
+            ...(useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            ...(hooks?.signal ? { abortSignal: hooks.signal } : {}),
+          },
         },
-      });
+        context.symbol,
+        hooks,
+      );
+      analysisText = step1Result.analysisText;
+      sources = step1Result.sources;
     } catch (err) {
       if (hooks?.signal?.aborted) {
+        throw err;
+      }
+      if (err instanceof AppError) {
         throw err;
       }
       throw new AppError(
@@ -212,12 +297,21 @@ export class GeminiCopilotProvider implements CopilotProvider {
       );
     }
 
-    const analysisText =
-      step1Response.text?.trim() ||
-      `${context.symbol} 실시간 데이터를 기준으로 분석을 완료했습니다.`;
-    const sources = extractGroundingSources(step1Response);
-
     hooks?.onStage?.('RISK_CALC', '구조화 매매 플랜 및 리스크 검증 중...');
+
+    if (!this.generateContentFn) {
+      return {
+        content: analysisText,
+        confidence: 'MEDIUM',
+        sources,
+        plan: {
+          actionType: 'NO_TRADE',
+          symbol: context.symbol,
+          summary: `${context.symbol} 분석 브리핑`,
+          reason: '구조화 플래너가 비활성화되어 분석 브리핑만 제공합니다.',
+        },
+      };
+    }
 
     const step2Prompt = [
       `사용자 요청: ${context.prompt}`,

@@ -21,7 +21,12 @@ import { formatPrice } from '../../lib/format';
 import { useMarketStore } from '../../stores/market-store';
 import { useTradingStore } from '../../stores/trading-store';
 import { CandleLegendBar } from './CandleLegendBar';
-import { formatCandleTickMark, formatCandleTimestamp } from './candle-legend';
+import {
+  calculateInitialVisibleRange,
+  DEFAULT_CHART_RIGHT_OFFSET,
+  formatCandleTickMark,
+  formatCandleTimestamp,
+} from './candle-legend';
 import {
   reconcilePositionPriceLines,
   type ManagedPriceLineMap,
@@ -121,6 +126,7 @@ export function FuturesChart() {
       },
       timeScale: {
         borderColor: '#2B3139',
+        rightOffset: DEFAULT_CHART_RIGHT_OFFSET,
         timeVisible: true,
         secondsVisible: false,
         tickMarkFormatter: formatCandleTickMark,
@@ -243,7 +249,12 @@ export function FuturesChart() {
       volumeSeries.setData(sorted.map(toVolumeBar));
       lastBarTimeRef.current = last.time;
       loadedSignatureRef.current = nextSignature;
-      chart.timeScale().fitContent();
+      const initialRange = calculateInitialVisibleRange(sorted.length);
+      if (initialRange) {
+        chart.timeScale().setVisibleLogicalRange(initialRange);
+      } else {
+        chart.timeScale().fitContent();
+      }
     }
   }, [candles, activeSymbol, activeInterval]);
 

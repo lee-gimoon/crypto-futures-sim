@@ -20,7 +20,7 @@
 |---|---|---|---|
 | **1. 컨텍스트 · 절차** | ✅ 탄탄 | [`GEMINI.md`](../GEMINI.md), [`SPEC.md`](../SPEC.md), [`run-regression-e2e/SKILL.md`](../.agents/skills/run-regression-e2e/SKILL.md), [`ship-pr/SKILL.md`](../.agents/skills/ship-pr/SKILL.md), [`REVIEW_GUIDE.md`](../REVIEW_GUIDE.md), `packages/shared` 단일 계약 | UI·다이어그램 변경 시 스크린샷 자가 검수 스킬화 |
 | **2. 정적 · 아키텍처 가드레일** | ✅ 강함 | [`audit-guardrails.mjs`](../scripts/audit-guardrails.mjs)(`any`·우회주석·테스트 변조·하네스 보호), [`eslint.config.mjs`](../eslint.config.mjs), [`tsconfig.base.json`](../tsconfig.base.json), [`pre-commit`](../.githooks/pre-commit) | 포매터(Prettier) 강제, 파일 300줄·모듈 의존성 경계 린트 |
-| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 35파일·267케이스(`fast-check` PBT + V8 임계치), Playwright E2E 5파일·26케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
+| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 39파일·278케이스(`fast-check` PBT + V8 임계치), Playwright E2E 5파일·27케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
 | **4. 보안 · 권한 · 공급망** | 🟡 부분 구현 | [`.github/CODEOWNERS`](../.github/CODEOWNERS), `--protect-harness`, `JWT_SECRET` Fail-Fast, `/api/test/*` 3중 킬스위치 | GitHub 서버 측 Ruleset 강제, Secret Scanning(`gitleaks`), `npm audit` CI 게이트 |
 | **5. 시각 · 성능 · 접근성** | 🟡 기초 단계 | E2E 콘솔·네트워크·4xx/5xx 0에러 검사, 수동 `/browser` 실데이터(`MARKET_MODE=auto`) 검수 | Visual Regression 스냅샷 비교, Vite 번들 크기 예산(코드 스플리팅), Lighthouse CI |
 | **6. 배포 · 운영 · 관측성** | ⚪ 미도입 | 로컬 개발 + GitHub Actions CI 검증 단계 | PR 프리뷰 배포, 배포 후 스모크 테스트, 운영 에러 수집·자동 회귀 분석 |

@@ -1,7 +1,10 @@
 import { TickMarkType } from 'lightweight-charts';
 import { describe, expect, it } from 'vitest';
 import {
+  calculateInitialVisibleRange,
   computeCandleMetrics,
+  DEFAULT_CHART_RIGHT_OFFSET,
+  DEFAULT_VISIBLE_CANDLES,
   formatCandleTickMark,
   formatCandleTimestamp,
 } from '../components/chart/candle-legend';
@@ -83,5 +86,23 @@ describe('chart candle hover metrics (candle-legend)', () => {
     expect(formatCandleTickMark(1e16, TickMarkType.TimeWithSeconds)).toBeNull();
     expect(formatCandleTimestamp(1e16)).toBe('-');
     expect(formatCandleTickMark('2026-11-28', TickMarkType.DayOfMonth)).toBeNull();
+  });
+
+  it('calculates initial visible logical range with right-side breathing space', () => {
+    expect(calculateInitialVisibleRange(0)).toBeNull();
+    expect(calculateInitialVisibleRange(-5)).toBeNull();
+    expect(calculateInitialVisibleRange(Number.NaN)).toBeNull();
+
+    const full = calculateInitialVisibleRange(300);
+    expect(full).toEqual({
+      from: 300 - DEFAULT_VISIBLE_CANDLES,
+      to: 299 + DEFAULT_CHART_RIGHT_OFFSET,
+    });
+    expect(full!.to).toBeGreaterThan(299);
+
+    const shortSeries = calculateInitialVisibleRange(20);
+    expect(shortSeries).not.toBeNull();
+    expect(shortSeries!.from).toBe(0);
+    expect(shortSeries!.to).toBeGreaterThan(19);
   });
 });

@@ -21,7 +21,7 @@
 | **리스크 프리셋 & 하드 가드레일** | 유저 커스터마이즈 설정 DB 저장(기본: 미지정 시 가용 잔고 `10%`, `ISOLATED`, 자동 TP/SL `+6%/-3%`, 최대 `20x`, 1회 최대 `25%`). **반대 포지션 반전** 및 **시세 급변(>1.0%)** 시 자동 실행 ON이어도 강제 확인 전환 |
 | **종목 미지정 UX** | 매매/분석 요청에 종목(`BTC/ETH/SOL`)이 명시되지 않고 세션 컨텍스트도 없을 경우, **LLM/웹 검색 호출 없이 0ms 즉시 `[BTCUSDT]` `[ETHUSDT]` `[SOLUSDT]` 선택 버튼 제시** → 클릭 시 원래 요청(`pendingPrompt`)을 이어받아 해당 종목만 집중 분석·진입 |
 | **확신 낮음(LOW) UX** | 지표·뉴스 충돌로 `confidence === 'LOW'`이면 자동 실행 ON이어도 진입 보류 + **`[관망 유지]` / `[조건부 지정가 걸기]` / `[소액(절반 비중) 시장가 진입]`** 선택 버튼 제시 |
-| **UI 배치 & 전송 방식** | **우측 슬라이드 드로어** + `TopNav`/우하단 플로팅 토글 버튼(`/trade`, `/portfolio` 전역 접근, 기존 3컬럼 레이아웃 무침범). **`POST /messages/stream` SSE(`text/event-stream`)**로 단계별 진행 상태 실시간 표시 |
+| **UI 배치 & 전송 방식** | **데스크톱 우측 Push 도킹 + 드래그 리사이즈(`320~560px`, `TopNav` 아래 정렬, 모바일 `< 1024px`만 오버레이)** + `TopNav` 단일 토글 버튼(`/trade`, `/portfolio` 전역 접근, 가용 너비 부족 시 `TradePage` 호가를 차트 탭으로 자동 압축해 주문창·코파일럿 비겹침 보장). **`POST /messages/stream` SSE(`text/event-stream`)**로 단계별 진행 상태 실시간 표시 및 마크다운 렌더링(`CopilotMarkdown`) |
 | **DB 영속화 & 계좌 리셋** | SQLite Prisma에 설정(`UserCopilotPreference`), 세션(`CopilotSession`), 메시지(`CopilotMessage`: 출처·선택지·액션 카드 상태 포함) 영속 저장. 드로어 상단 **새 대화 + 최근 세션 드롭다운**. `TradingEngine.resetAccount()` 트랜잭션에서 기존 대화는 보존하되 `PENDING` 상태 제안 카드만 `EXPIRED`로 원자적 만료 |
 
 ---
@@ -171,8 +171,10 @@ model CopilotMessage {
   - `requiresConfirmation`: `boolean`
   - `confirmationReason?`: `string`
 - `CopilotActionResultDto = { ok: boolean; summary: string; errorCode?: ApiErrorCode; orderId?: string; executedPrice?: number; executedQuantity?: number }`
+- `CopilotQueryIntent = 'ACCOUNT_SETTING' | 'POSITION_MANAGE' | 'MARKET_BRIEFING' | 'TRADE_STRATEGY'`
 - `CopilotStreamEvent`:
   - `{ type: 'stage'; stage: CopilotStage; label: string }`
+  - `{ type: 'text_delta'; delta: string }` (1단계 응답 본문 실시간 토큰 스트리밍)
   - `{ type: 'message'; sessionId: string; sessionTitle: string; message: CopilotMessageDto; accountSnapshot?: { account: AccountSummaryDto; positions: EnrichedPositionDto[]; openOrders: OrderDto[] } }`
   - `{ type: 'error'; code: ApiErrorCode; message: string }`
   - `{ type: 'done' }`
@@ -232,14 +234,17 @@ model CopilotMessage {
    - 자연어에서 심볼 키워드(`BTC`/`비트`/`ETH`/`이더`/`SOL`/`솔라나`) 탐지.
    - 종목 미지정 & 세션 `activeSymbol` 없음(또는 "뭐 살지 골라줘/종목 추천" 등 명시적 비교 요청)인 매매·분석 요청이면 **0ms 즉시 `[BTCUSDT]` `[ETHUSDT]` `[SOLUSDT]` 선택지 칩**을 반환하고 세션에 `pendingPrompt` 저장.
    - 유저가 선택지 칩(`selectedSymbol`)을 누르면 저장된 `pendingPrompt`와 결합해 해당 심볼로 즉시 Step 1~2 실행.
-4. **`provider.ts`**
-   - `CopilotProvider` 인터페이스: `getRuntimeSource()`, `analyzeAndPlan(context, hooks)`.
+4. **`intent-router.ts`**
+   - 사용자 프롬프트를 4가지 의도(`ACCOUNT_SETTING` · `POSITION_MANAGE` · `MARKET_BRIEFING` · `TRADE_STRATEGY`)로 분류.
+   - `ACCOUNT_SETTING`(레버리지·마진 설정, 주문 취소)과 `POSITION_MANAGE`(포지션 리스크·청산가·TP/SL 점검/청산)에서는 불필요한 Google Search 및 외부 파생지표 호출을 생략해 응답 속도를 높이고, 의도별 맞춤 SSE 진행 문구와 집중 분석 지시를 적용.
+5. **`provider.ts` / `gemini-provider.ts` / `mock-provider.ts`**
+   - `CopilotProvider` 인터페이스: `getRuntimeSource()`, `analyzeAndPlan(context, hooks)` (`onStage` + `onTextDelta` 스트리밍 콜백 지원).
    - **`GeminiCopilotProvider`** (`@google/genai`):
-     - **Step 1 (시황 리서치):** `ai.models.generateContent({ model, contents, config: { tools: [{ googleSearch: {} }], systemInstruction } })` → 한국어 분석 브리핑 + `groundingMetadata.groundingChunks`에서 `{ title, url }` 추출(중복 URL 제거, http/https만 허용).
+     - **Step 1 (실시간 스트리밍 분석):** `ai.models.generateContentStream(...)`으로 답변 텍스트 청크를 `text_delta` SSE 이벤트로 즉시 스트리밍하며, `useWebSearch === true`일 때만 `{ tools: [{ googleSearch: {} }] }`을 활성화하고 `groundingMetadata.groundingChunks`에서 `{ title, url }`을 중복 제거해 수집.
      - **Step 2 (구조화 플랜):** Step 1 브리핑 + 현재 마크가·계좌·리스크 프리셋을 입력해 `responseMimeType: 'application/json'`으로 구조화된 액션 플랜 산출 → Zod 파싱(파싱 실패 시 안전한 `NO_TRADE` 폴백).
    - **`MockCopilotProvider`**:
      - `COPILOT_MODE=mock` 또는 `auto`에서 키 미설정/`MARKET_MODE=mock` 시 사용.
-     - 실제 `MarketHub` 마크가·기술지표(EMA/RSI/펀딩비)와 사용자 프롬프트 키워드(`롱`/`매수`, `숏`/`매도`, `청산`, `익절`/`손절`, `레버리지`, `취소`, `애매`/`관망`/`충돌`)를 결정적으로 해석해 한국어 분석, 모의 출처 링크, `HIGH`/`MEDIUM`/`LOW` 신뢰도 및 정확한 액션 플랜 생성.
+     - 실제 `MarketHub` 마크가·기술지표(EMA/RSI/펀딩비)와 사용자 프롬프트 키워드(`롱`/`매수`, `숏`/`매도`, `청산`, `익절`/`손절`, `레버리지`, `취소`, `애매`/`관망`/`충돌`)를 결정적으로 해석해 줄 단위 `onTextDelta` 스트리밍·모의 출처 링크·`HIGH`/`MEDIUM`/`LOW` 신뢰도 및 정확한 액션 플랜 생성.
 5. **`guardrails.ts`**
    - AI가 산출한 플랜을 서버가 `futures-math.ts`로 **직접 재검증·재계산** (AI의 수량/청산가 산술을 맹신하지 않음):
      - 미지정 수량 → `availableBalance * (defaultMarginPercent / 100) * leverage / price` 후 `roundQuantity(symbol, qty)`
@@ -268,18 +273,21 @@ model CopilotMessage {
 
 ## 7. 프론트엔드 UI/UX 명세 (`apps/web`)
 
-기존 3컬럼 `TradePage` 레이아웃을 1px도 변경하지 않고 전역 우측 슬라이드 드로어로 탑재합니다.
+`App.tsx`의 `TopNav` 하단 워크스페이스에서 데스크톱(`>= 1024px`)은 **우측 Push 도킹 + 드래그 리사이즈** 패널로, 모바일(`< 1024px`)은 백드롭 포함 오버레이 드로어로 동작합니다.
 
 ### 파일 구성
 - `apps/web/src/lib/copilot-sse.ts` — `fetch` + `ReadableStream` SSE 파서
 - `apps/web/src/lib/api-client.ts` — 코파일럿 REST 메서드 추가
-- `apps/web/src/stores/copilot-store.ts` — 드로어·세션·메시지·SSE 진행 단계·리스크 설정·승인 실행 상태 관리 (실행 완료 시 `useTradingStore` 계좌/포지션 즉시 반영)
-- `apps/web/src/components/copilot/CopilotDrawer.tsx` — 우측 드로어(`w-full sm:w-[440px]`, z-50), 상단 헤더(모드 배지 `Gemini Live` / `모의 AI (Mock)`, 세션 드롭다운, `새 대화`, `리스크 설정`, `자동 실행` 토글, 닫기), SSE 단계 타임라인, 빠른 예시 프롬프트 칩, 면책 문구(*"모의투자 학습/실험용 AI이며 실제 투자 조언이 아닙니다"*)
-- `apps/web/src/components/copilot/CopilotMessageItem.tsx` — 메시지 본문, `SIMULATED_FALLBACK` 경고 배지, 신뢰도 배지(`높음/보통/낮음`), 출처 링크 리스트, 클릭형 선택지 버튼(`choices`)
+- `apps/web/src/stores/copilot-store.ts` — 드로어·리사이즈 너비(`320~560px`, 기본 `380px`, `localStorage` 영속)·세션·메시지·SSE 진행 단계·리스크 설정·승인 실행 상태 관리 (실행 완료 시 `useTradingStore` 계좌/포지션 즉시 반영)
+- `apps/web/src/components/copilot/useCopilotDocking.ts` — 데스크톱/모바일 뷰포트 판별 및 좌측 경계선 포인터·키보드·더블클릭 리사이즈 훅
+- `apps/web/src/components/copilot/CopilotHeader.tsx` — 모드 배지(`Gemini Live` / `모의 AI (Mock)`), 세션 드롭다운, `새 대화`, 삭제, `리스크 설정`, `자동 실행` 토글, 닫기 버튼
+- `apps/web/src/components/copilot/CopilotDrawer.tsx` — 데스크톱 Push 도킹(`sticky top-14 h-[calc(100vh-3.5rem)]`) + 좌측 리사이즈 핸들 / 모바일 오버레이, SSE 단계 타임라인, 빠른 예시 프롬프트 칩, 면책 문구(*"모의투자 학습/실험용 AI이며 실제 투자 조언이 아닙니다"*)
+- `apps/web/src/components/copilot/CopilotMarkdown.tsx` — 외부 의존성 없는 안전한 React 마크다운 렌더러(`**굵게**`, `*기울임*`, `` `코드` ``, 제목, 번호/불릿 목록, `http`/`https` 안전 링크)
+- `apps/web/src/components/copilot/CopilotMessageItem.tsx` — `CopilotMarkdown` 본문, `SIMULATED_FALLBACK` 경고 배지, 신뢰도 배지(`높음/보통/낮음`), 출처 링크 리스트, 클릭형 선택지 버튼(`choices`)
 - `apps/web/src/components/copilot/CopilotActionCard.tsx` — 제안/실행 카드(심볼·방향·주문유형·수량·레버리지·마진모드·TP/SL·예상 증거금·예상 청산가·가드레일 경고·`[실행]`/`[거절]` 버튼·`PRICE_DRIFT` 시 `[최신가로 재확인 실행]` 버튼·완료/만료/거절 배지)
 - `apps/web/src/components/copilot/CopilotSettingsPanel.tsx` — 리스크 프리셋 설정 폼
-- `apps/web/src/components/layout/TopNav.tsx` — `AI 코파일럿` 토글 버튼 (`data-testid="copilot-nav-toggle"`)
-- `apps/web/src/App.tsx` — `CopilotDrawer` 및 우하단 플로팅 토글 버튼 전역 마운트
+- `apps/web/src/components/layout/TopNav.tsx` — 단일 `AI 코파일럿` 토글 버튼 (`data-testid="copilot-nav-toggle"`)
+- `apps/web/src/App.tsx` — `TopNav` 하단 flex 컨테이너에 `<main>`과 `<CopilotDrawer />`를 나란히 배치
 - `apps/web/src/stores/auth-store.ts` & `trading-store.ts` — 로그아웃 시 코파일럿 상태 초기화, 계좌 리셋 시 열려 있는 세션 재조회(만료 카드 즉시 반영)
 
 ---

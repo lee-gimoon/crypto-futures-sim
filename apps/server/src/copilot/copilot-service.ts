@@ -25,6 +25,7 @@ import type { MarketHub } from '../market/market-hub.js';
 import type { CopilotActionExecutor } from './action-executor.js';
 import type { CopilotContextBuilder } from './context-builder.js';
 import { evaluateProposalGuardrails } from './guardrails.js';
+import { classifyCopilotQueryIntent } from './intent-router.js';
 import {
   DEFAULT_COPILOT_PREFERENCE_VALUES,
   toCopilotMessageDto,
@@ -376,10 +377,12 @@ export class CopilotService {
         content: r.content,
       }));
 
+    const intentPlan = classifyCopilotQueryIntent(effectivePrompt, input.choiceKind);
+
     emit({
       type: 'stage',
       stage: 'MARKET_DATA',
-      label: `${symbol} 실시간 시세·기술지표·파생지표 수집 중...`,
+      label: intentPlan.dataStageLabel(symbol),
     });
 
     const copilotPreference = await this.getPreference(userId);
@@ -389,6 +392,10 @@ export class CopilotService {
       prompt: effectivePrompt,
       symbol,
       choiceKind: input.choiceKind,
+      queryIntent: intentPlan.intent,
+      useWebSearch: intentPlan.useWebSearch,
+      includeDerivatives: intentPlan.useDerivatives,
+      step1FocusInstruction: intentPlan.step1FocusInstruction,
       copilotPreference,
       recentMessages,
       signal,
@@ -399,11 +406,12 @@ export class CopilotService {
     emit({
       type: 'stage',
       stage: 'WEB_SEARCH',
-      label: `${symbol} 최신 시황 및 뉴스 분석 중...`,
+      label: intentPlan.analysisStageLabel(symbol),
     });
 
     const providerResult = await this.provider.analyzeAndPlan(context, {
       onStage: (stage, label) => emit({ type: 'stage', stage, label }),
+      onTextDelta: (delta) => emit({ type: 'text_delta', delta }),
       signal,
     });
 
@@ -412,7 +420,7 @@ export class CopilotService {
     emit({
       type: 'stage',
       stage: 'RISK_CALC',
-      label: '증거금·청산가·리스크 가드레일 검증 중...',
+      label: intentPlan.planStageLabel,
     });
 
     const { proposal, choices } = evaluateProposalGuardrails(

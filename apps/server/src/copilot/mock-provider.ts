@@ -108,6 +108,20 @@ function inferDirection(context: CopilotAnalysisContext): OrderSide {
   return context.technicals.tf15m.emaTrend === 'BEARISH' ? 'SELL' : 'BUY';
 }
 
+function emitMockTextStream(
+  content: string,
+  hooks?: CopilotProviderHooks,
+): void {
+  if (!hooks?.onTextDelta || content.length === 0) return;
+  const lines = content.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const chunk = i < lines.length - 1 ? `${lines[i]}\n` : (lines[i] ?? '');
+    if (chunk.length > 0) {
+      hooks.onTextDelta(chunk);
+    }
+  }
+}
+
 export class MockCopilotProvider implements CopilotProvider {
   private readonly modelName: string;
 
@@ -127,6 +141,15 @@ export class MockCopilotProvider implements CopilotProvider {
     context: CopilotAnalysisContext,
     hooks?: CopilotProviderHooks,
   ): Promise<CopilotProviderResult> {
+    const result = this.computePlan(context, hooks);
+    emitMockTextStream(result.content, hooks);
+    return result;
+  }
+
+  private computePlan(
+    context: CopilotAnalysisContext,
+    hooks?: CopilotProviderHooks,
+  ): CopilotProviderResult {
     if (hooks?.signal?.aborted) {
       throw new Error('Request aborted');
     }
@@ -136,7 +159,7 @@ export class MockCopilotProvider implements CopilotProvider {
     const markPrice = roundPrice(symbol, ticker.markPrice);
     const existingPos =
       accountSnapshot.positions.find((p) => p.symbol === symbol) ?? null;
-    const sources = buildMockSources(symbol);
+    const sources = context.useWebSearch === false ? [] : buildMockSources(symbol);
     const baseSummary = formatMarketSummary(context);
 
     // 1. Follow-up from LOW confidence choices
