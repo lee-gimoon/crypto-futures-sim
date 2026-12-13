@@ -20,7 +20,7 @@
 |---|---|---|---|
 | **1. 컨텍스트 · 절차** | ✅ 탄탄 | [`GEMINI.md`](../GEMINI.md), [`SPEC.md`](../SPEC.md), [`run-regression-e2e/SKILL.md`](../.agents/skills/run-regression-e2e/SKILL.md), [`ship-pr/SKILL.md`](../.agents/skills/ship-pr/SKILL.md), [`REVIEW_GUIDE.md`](../REVIEW_GUIDE.md), `packages/shared` 단일 계약 | UI·다이어그램 변경 시 스크린샷 자가 검수 스킬화 |
 | **2. 정적 · 아키텍처 가드레일** | ✅ 강함 | [`audit-guardrails.mjs`](../scripts/audit-guardrails.mjs)(`any`·우회주석·테스트 변조·하네스 보호), [`eslint.config.mjs`](../eslint.config.mjs), [`tsconfig.base.json`](../tsconfig.base.json), [`pre-commit`](../.githooks/pre-commit) | 포매터(Prettier) 강제, 파일 300줄·모듈 의존성 경계 린트 |
-| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 29파일·222케이스(`fast-check` PBT + V8 임계치), Playwright E2E 4파일·21케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
+| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 35파일·267케이스(`fast-check` PBT + V8 임계치), Playwright E2E 5파일·26케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
 | **4. 보안 · 권한 · 공급망** | 🟡 부분 구현 | [`.github/CODEOWNERS`](../.github/CODEOWNERS), `--protect-harness`, `JWT_SECRET` Fail-Fast, `/api/test/*` 3중 킬스위치 | GitHub 서버 측 Ruleset 강제, Secret Scanning(`gitleaks`), `npm audit` CI 게이트 |
 | **5. 시각 · 성능 · 접근성** | 🟡 기초 단계 | E2E 콘솔·네트워크·4xx/5xx 0에러 검사, 수동 `/browser` 실데이터(`MARKET_MODE=auto`) 검수 | Visual Regression 스냅샷 비교, Vite 번들 크기 예산(코드 스플리팅), Lighthouse CI |
 | **6. 배포 · 운영 · 관측성** | ⚪ 미도입 | 로컬 개발 + GitHub Actions CI 검증 단계 | PR 프리뷰 배포, 배포 후 스모크 테스트, 운영 에러 수집·자동 회귀 분석 |
@@ -53,17 +53,17 @@
   2. Job 2 *(Job 1 통과 시)*: 프로덕션 빌드 대상 `Playwright E2E`
 
 ### ② 에이전트가 지침을 보고 스스로 실행하는 것 *(소프트 트리거)*
-- [`SPEC.md`](../SPEC.md) 및 `packages/shared` 계약·Zod·`UserLock`+`$transaction` 패턴 준수
+- [`SPEC.md`](../SPEC.md) · [`docs/COPILOT_SPEC.md`](./COPILOT_SPEC.md) 및 `packages/shared` 계약·Zod·`UserLock`+`$transaction` 패턴 준수
 - 신규 기능 단위/통합 테스트 작성 *(버그 수정 시 실패 테스트 선행)*
 - 작업 중 빠른 검증(`lint`, `typecheck`, `test`) 및 1단계 완료 전 `npm run test:regression` 실행 *(빠뜨려도 ①의 `Stop` 훅이 자동 차단)*
+- **문서 동기화**: 기능·API/DB 스키마·환경 변수·테스트 스위트 변경 시 영향받는 문서(`SPEC.md`, `docs/COPILOT_SPEC.md`, `README.md`, `TESTING.md`, `REVIEW_GUIDE.md`, `docs/HARNESS.md`)를 실제 구현 상태에 맞춰 함께 갱신
 
 ### ③ 별도 요청 없이는 자동으로 안 하는 것 *(수동 트리거)*
 1. **2단계 실데이터 라이브 브라우저 시각 검수 (`MARKET_MODE=auto`)**: 자동 E2E는 `mock` 시세 기준이므로 실제 Binance 실시간 화면 검수는 별도 요청 시 수행
 2. **3·4단계 트리거(`git commit` / `git push` / PR 생성)**: 코드·테스트·1단계 회귀 통과까지만 수행하며 커밋·푸시는 명시적 요청 시에만 실행 *(따라서 `pre-commit`과 CI는 커밋·푸시 시점에 발동)*
-3. **설계·테스트 문서(`SPEC.md`, `TESTING.md`, `README.md`, `REVIEW_GUIDE.md`) 전면 동기화**: 기능 구현만 요청하면 코드·테스트 위주로 반영됨
-4. **하네스·CI·훅 설정 파일 수정**: 보호 규칙상 사용자의 명시적 요청 없이는 수정하지 않음
+3. **하네스·CI·훅 설정 파일 수정**: 보호 규칙상 사용자의 명시적 요청 없이는 수정하지 않음
 
-> **실전 프롬프트 팁**: 기능 추가 시 *"구현 후 `npm run test:regression`까지 통과시키고, 변경 사항을 `SPEC.md`·`TESTING.md`에도 동기화해 줘"*를 덧붙이면 ②·③ 항목까지 한 번에 실행됩니다.
+> **실전 프롬프트 팁**: 기능 추가 후 실데이터 화면 검수나 브랜치·PR까지 한 번에 원하면 *"구현 후 외부 크롬 실데이터 검수하고 `ship-pr`로 PR 올려줘"*처럼 ③ 항목만 덧붙이면 됩니다.
 
 ---
 

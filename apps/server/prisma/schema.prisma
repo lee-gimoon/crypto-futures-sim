@@ -19,12 +19,14 @@ model User {
   createdAt      DateTime               @default(now())
   updatedAt      DateTime               @updatedAt
 
-  preferences    UserSymbolPreference[]
-  positions      Position[]
-  orders          Order[]
-  trades          Trade[]
-  ledgerEntries   LedgerEntry[]
-  fundingPayments FundingPayment[]
+  preferences       UserSymbolPreference[]
+  positions         Position[]
+  orders            Order[]
+  trades            Trade[]
+  ledgerEntries     LedgerEntry[]
+  fundingPayments   FundingPayment[]
+  copilotPreference UserCopilotPreference?
+  copilotSessions   CopilotSession[]
 }
 
 model UserSymbolPreference {
@@ -145,4 +147,56 @@ model FundingPayment {
   @@unique([userId, symbol, fundingTime])
   @@index([userId, createdAt])
   @@index([fundingTime])
+}
+
+model UserCopilotPreference {
+  id                       String   @id @default(cuid())
+  userId                   String   @unique
+  autoExecute              Boolean  @default(false)
+  defaultMarginPercent     Float    @default(10)
+  maxMarginPercent         Float    @default(25)
+  maxLeverage              Int      @default(20)
+  defaultMarginMode        String   @default("ISOLATED") // ISOLATED | CROSS
+  requireStopLoss          Boolean  @default(true)
+  defaultStopLossPercent   Float    @default(3)
+  defaultTakeProfitPercent Float    @default(6)
+  updatedAt                DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model CopilotSession {
+  id            String   @id @default(cuid())
+  userId        String
+  title         String
+  activeSymbol  String?
+  pendingPrompt String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages CopilotMessage[]
+
+  @@index([userId, updatedAt])
+}
+
+model CopilotMessage {
+  id                 String   @id @default(cuid())
+  sessionId          String
+  role               String   // USER | ASSISTANT
+  content            String
+  symbol             String?
+  confidence         String?  // HIGH | MEDIUM | LOW
+  feedSource         String?
+  referenceMarkPrice Float?
+  sourcesJson        String?  // JSON: CopilotSourceDto[]
+  choicesJson        String?  // JSON: CopilotChoiceDto[]
+  actionProposalJson String?  // JSON: CopilotActionProposalDto
+  actionStatus       String?  // PENDING | EXECUTED | REJECTED | EXPIRED | FAILED
+  actionResultJson   String?  // JSON: CopilotActionResultDto
+  createdAt          DateTime @default(now())
+
+  session CopilotSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
 }

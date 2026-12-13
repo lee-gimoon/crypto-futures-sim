@@ -9,13 +9,21 @@ import type {
   CancelOrderResponse,
   ClosePositionRequest,
   ClosePositionResponse,
+  CopilotPreferencesResponse,
+  CreateCopilotSessionRequest,
+  CreateCopilotSessionResponse,
   CreateOrderRequest,
   CreateOrderResponse,
+  DeleteCopilotSessionResponse,
+  ExecuteCopilotActionRequest,
+  ExecuteCopilotActionResponse,
+  GetCopilotSessionResponse,
   HealthResponse,
   KlineInterval,
   LeaderboardResponse,
   LeaderboardSortBy,
   LedgerResponse,
+  ListCopilotSessionsResponse,
   ListFundingPaymentsResponse,
   ListOrdersResponse,
   ListPositionsResponse,
@@ -29,8 +37,11 @@ import type {
   PortfolioResponse,
   PreferencesResponse,
   RegisterRequest,
+  RejectCopilotActionResponse,
   ResetAccountResponse,
   SymbolCode,
+  UpdateCopilotPreferenceRequest,
+  UpdateCopilotPreferenceResponse,
   UpdatePreferenceRequest,
   UpdatePreferenceResponse,
   UpdateTpSlRequest,
@@ -338,5 +349,64 @@ export const apiClient = {
         limit: params?.limit,
       },
     });
+  },
+
+  getCopilotPreferences(): Promise<CopilotPreferencesResponse> {
+    return request<CopilotPreferencesResponse>('/api/copilot/preferences');
+  },
+
+  updateCopilotPreferences(
+    body: UpdateCopilotPreferenceRequest,
+  ): Promise<UpdateCopilotPreferenceResponse> {
+    return request<UpdateCopilotPreferenceResponse>('/api/copilot/preferences', {
+      method: 'PATCH',
+      body,
+    });
+  },
+
+  listCopilotSessions(): Promise<ListCopilotSessionsResponse> {
+    return request<ListCopilotSessionsResponse>('/api/copilot/sessions');
+  },
+
+  createCopilotSession(
+    body?: CreateCopilotSessionRequest,
+  ): Promise<CreateCopilotSessionResponse> {
+    return request<CreateCopilotSessionResponse>('/api/copilot/sessions', {
+      method: 'POST',
+      body: body ?? {},
+    });
+  },
+
+  getCopilotSession(id: string): Promise<GetCopilotSessionResponse> {
+    return request<GetCopilotSessionResponse>(
+      `/api/copilot/sessions/${encodeURIComponent(id)}`,
+    );
+  },
+
+  deleteCopilotSession(id: string): Promise<DeleteCopilotSessionResponse> {
+    return request<DeleteCopilotSessionResponse>(
+      `/api/copilot/sessions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  executeCopilotAction(
+    messageId: string,
+    body?: ExecuteCopilotActionRequest,
+  ): Promise<ExecuteCopilotActionResponse> {
+    return request<ExecuteCopilotActionResponse>(
+      `/api/copilot/messages/${encodeURIComponent(messageId)}/execute`,
+      {
+        method: 'POST',
+        body: body ?? {},
+      },
+    );
+  },
+
+  rejectCopilotAction(messageId: string): Promise<RejectCopilotActionResponse> {
+    return request<RejectCopilotActionResponse>(
+      `/api/copilot/messages/${encodeURIComponent(messageId)}/reject`,
+      { method: 'POST', body: {} },
+    );
   },
 };

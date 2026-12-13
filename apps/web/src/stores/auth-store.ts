@@ -6,6 +6,7 @@ import type {
 import { create } from 'zustand';
 import { ApiError, apiClient } from '../lib/api-client';
 import { wsClient } from '../lib/ws-client';
+import { useCopilotStore } from './copilot-store';
 import { useTradingStore } from './trading-store';
 
 export interface AuthState {
@@ -52,6 +53,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         initialized: true,
       });
       useTradingStore.getState().resetUserState();
+      useCopilotStore.getState().resetState();
       return null;
     }
   },
@@ -122,6 +124,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         error: null,
       });
       useTradingStore.getState().resetUserState();
+      useCopilotStore.getState().resetState();
       wsClient.reconnectIfActive();
     }
   },

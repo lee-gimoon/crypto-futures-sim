@@ -43,6 +43,9 @@ export type ApiErrorCode =
   | 'INVALID_ORDER'
   | 'INVALID_TPSL'
   | 'POSITION_EXISTS'
+  | 'RATE_LIMITED'
+  | 'COPILOT_UNAVAILABLE'
+  | 'PRICE_DRIFT'
   | 'INTERNAL_ERROR';
 
 export interface ApiErrorResponse {
@@ -470,3 +473,222 @@ export type WsServerMessage =
       type: 'PONG';
       ts: number;
     };
+
+// ============================================================================
+// AI Trading Copilot Contracts
+// ============================================================================
+
+export type CopilotMode = 'auto' | 'live' | 'mock';
+export type CopilotRuntimeSource = 'GEMINI_LIVE' | 'MOCK_COPILOT';
+export type CopilotConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
+export type CopilotStage = 'MARKET_DATA' | 'WEB_SEARCH' | 'RISK_CALC' | 'EXECUTING';
+export type CopilotActionType =
+  | 'PLACE_ORDER'
+  | 'CLOSE_POSITION'
+  | 'UPDATE_TPSL'
+  | 'UPDATE_PREFERENCE'
+  | 'CANCEL_ORDER'
+  | 'CANCEL_ALL_ORDERS'
+  | 'NO_TRADE';
+export type CopilotActionStatus =
+  | 'PENDING'
+  | 'EXECUTED'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'FAILED';
+export type CopilotMessageRole = 'USER' | 'ASSISTANT';
+export type CopilotChoiceKind =
+  | 'SELECT_SYMBOL'
+  | 'LOW_CONFIDENCE_HOLD'
+  | 'LOW_CONFIDENCE_LIMIT'
+  | 'LOW_CONFIDENCE_SMALL_MARKET';
+
+export interface CopilotSourceDto {
+  title: string;
+  url: string;
+}
+
+export interface CopilotChoiceDto {
+  id: string;
+  label: string;
+  kind: CopilotChoiceKind;
+  symbol?: SymbolCode;
+  prompt: string;
+}
+
+export interface CopilotOrderParamsDto {
+  side: OrderSide;
+  type: 'MARKET' | 'LIMIT';
+  marginMode: MarginMode;
+  leverage: number;
+  quantity: number;
+  price?: number;
+  takeProfitPrice?: number;
+  stopLossPrice?: number;
+  reduceOnly?: boolean;
+}
+
+export interface CopilotActionProposalDto {
+  actionType: CopilotActionType;
+  symbol: SymbolCode;
+  summary: string;
+  reason: string;
+  referenceMarkPrice: number;
+  orderParams?: CopilotOrderParamsDto;
+  closeParams?: { quantity?: number };
+  tpSlParams?: { takeProfitPrice: number | null; stopLossPrice: number | null };
+  preferenceParams?: { leverage?: number; marginMode?: MarginMode };
+  cancelOrderId?: string;
+  estimatedMargin?: number;
+  estimatedLiquidationPrice?: number;
+  guardrailWarnings: string[];
+  requiresConfirmation: boolean;
+  confirmationReason?: string;
+}
+
+export interface CopilotActionResultDto {
+  ok: boolean;
+  summary: string;
+  errorCode?: ApiErrorCode;
+  orderId?: string;
+  executedPrice?: number;
+  executedQuantity?: number;
+}
+
+export interface CopilotPreferenceDto {
+  autoExecute: boolean;
+  defaultMarginPercent: number;
+  maxMarginPercent: number;
+  maxLeverage: number;
+  defaultMarginMode: MarginMode;
+  requireStopLoss: boolean;
+  defaultStopLossPercent: number;
+  defaultTakeProfitPercent: number;
+  updatedAt: string;
+}
+
+export interface CopilotRateLimitDto {
+  minuteRemaining: number;
+  dailyRemaining: number;
+  minuteLimit: number;
+  dailyLimit: number;
+}
+
+export interface CopilotSessionSummaryDto {
+  id: string;
+  title: string;
+  activeSymbol: SymbolCode | null;
+  pendingPrompt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastMessagePreview?: string;
+}
+
+export interface CopilotMessageDto {
+  id: string;
+  sessionId: string;
+  role: CopilotMessageRole;
+  content: string;
+  symbol: SymbolCode | null;
+  confidence: CopilotConfidence | null;
+  feedSource: FeedSource | null;
+  referenceMarkPrice: number | null;
+  sources: CopilotSourceDto[];
+  choices: CopilotChoiceDto[];
+  actionProposal: CopilotActionProposalDto | null;
+  actionStatus: CopilotActionStatus | null;
+  actionResult: CopilotActionResultDto | null;
+  createdAt: string;
+}
+
+export interface CopilotAccountSnapshotDto {
+  account: AccountSummaryDto;
+  positions: EnrichedPositionDto[];
+  openOrders: OrderDto[];
+}
+
+export interface PriceDriftDetailsDto {
+  referenceMarkPrice: number;
+  currentMarkPrice: number;
+  driftPercent: number;
+}
+
+export type CopilotStreamEvent =
+  | { type: 'stage'; stage: CopilotStage; label: string }
+  | {
+      type: 'message';
+      sessionId: string;
+      sessionTitle: string;
+      message: CopilotMessageDto;
+      accountSnapshot?: CopilotAccountSnapshotDto;
+    }
+  | { type: 'error'; code: ApiErrorCode; message: string }
+  | { type: 'done' };
+
+export interface CopilotPreferencesResponse {
+  preference: CopilotPreferenceDto;
+  runtimeSource: CopilotRuntimeSource;
+  model: string;
+  rateLimit: CopilotRateLimitDto;
+}
+
+export interface UpdateCopilotPreferenceRequest {
+  autoExecute?: boolean;
+  defaultMarginPercent?: number;
+  maxMarginPercent?: number;
+  maxLeverage?: number;
+  defaultMarginMode?: MarginMode;
+  requireStopLoss?: boolean;
+  defaultStopLossPercent?: number;
+  defaultTakeProfitPercent?: number;
+}
+
+export interface UpdateCopilotPreferenceResponse {
+  preference: CopilotPreferenceDto;
+}
+
+export interface ListCopilotSessionsResponse {
+  sessions: CopilotSessionSummaryDto[];
+}
+
+export interface CreateCopilotSessionRequest {
+  title?: string;
+  activeSymbol?: SymbolCode;
+}
+
+export interface CreateCopilotSessionResponse {
+  session: CopilotSessionSummaryDto;
+}
+
+export interface GetCopilotSessionResponse {
+  session: CopilotSessionSummaryDto;
+  messages: CopilotMessageDto[];
+}
+
+export interface DeleteCopilotSessionResponse {
+  deletedId: string;
+}
+
+export interface SendCopilotMessageRequest {
+  content: string;
+  activeSymbol?: SymbolCode;
+  selectedSymbol?: SymbolCode;
+  choiceKind?: CopilotChoiceKind;
+}
+
+export interface ExecuteCopilotActionRequest {
+  forcePriceDrift?: boolean;
+  overrideOrderType?: 'MARKET' | 'LIMIT';
+  sizeMultiplier?: number;
+}
+
+export interface ExecuteCopilotActionResponse {
+  message: CopilotMessageDto;
+  account: AccountSummaryDto;
+  positions: EnrichedPositionDto[];
+  openOrders: OrderDto[];
+}
+
+export interface RejectCopilotActionResponse {
+  message: CopilotMessageDto;
+}

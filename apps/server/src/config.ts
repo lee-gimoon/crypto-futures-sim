@@ -48,6 +48,11 @@ const envSchema = z.object({
   ENABLE_TEST_CONTROLS: booleanEnv(false),
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  COPILOT_MODE: z.enum(['auto', 'live', 'mock']).default('auto'),
+  GEMINI_API_KEY: z.string().trim().default(''),
+  GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
+  COPILOT_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(60).default(6),
+  COPILOT_DAILY_LIMIT: z.coerce.number().int().min(1).max(1000).default(60),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;

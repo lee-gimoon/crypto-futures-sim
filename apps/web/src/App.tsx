@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/common/ProtectedRoute';
 import { ToastContainer } from './components/common/ToastContainer';
+import { CopilotDrawer } from './components/copilot/CopilotDrawer';
 import { TopNav } from './components/layout/TopNav';
 import { startWsBridge } from './lib/ws-bridge';
 import { LeaderboardPage } from './pages/LeaderboardPage';
@@ -44,6 +45,7 @@ export function App() {
             <Route path="*" element={<Navigate to="/trade/BTCUSDT" replace />} />
           </Routes>
         </main>
+        <CopilotDrawer />
         <ToastContainer />
       </div>
     </BrowserRouter>

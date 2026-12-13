@@ -133,3 +133,98 @@ export const wsClientMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('PING'),
   }),
 ]);
+
+// ============================================================================
+// AI Trading Copilot Validation Schemas
+// ============================================================================
+
+export const copilotConfidenceSchema = z.enum(['HIGH', 'MEDIUM', 'LOW']);
+export const copilotActionTypeSchema = z.enum([
+  'PLACE_ORDER',
+  'CLOSE_POSITION',
+  'UPDATE_TPSL',
+  'UPDATE_PREFERENCE',
+  'CANCEL_ORDER',
+  'CANCEL_ALL_ORDERS',
+  'NO_TRADE',
+]);
+export const copilotChoiceKindSchema = z.enum([
+  'SELECT_SYMBOL',
+  'LOW_CONFIDENCE_HOLD',
+  'LOW_CONFIDENCE_LIMIT',
+  'LOW_CONFIDENCE_SMALL_MARKET',
+]);
+
+export const updateCopilotPreferenceSchema = z
+  .object({
+    autoExecute: z.boolean().optional(),
+    defaultMarginPercent: z
+      .number()
+      .finite()
+      .min(1, '기본 증거금 비율은 1% 이상이어야 합니다.')
+      .max(50, '기본 증거금 비율은 50% 이하여야 합니다.')
+      .optional(),
+    maxMarginPercent: z
+      .number()
+      .finite()
+      .min(5, '최대 증거금 비율은 5% 이상이어야 합니다.')
+      .max(50, '최대 증거금 비율은 50% 이하여야 합니다.')
+      .optional(),
+    maxLeverage: z
+      .number()
+      .int()
+      .min(MIN_LEVERAGE, `최대 레버리지는 ${MIN_LEVERAGE}x 이상이어야 합니다.`)
+      .max(MAX_LEVERAGE, `최대 레버리지는 ${MAX_LEVERAGE}x 이하여야 합니다.`)
+      .optional(),
+    defaultMarginMode: marginModeSchema.optional(),
+    requireStopLoss: z.boolean().optional(),
+    defaultStopLossPercent: z
+      .number()
+      .finite()
+      .min(0.5, '기본 손절 비율은 0.5% 이상이어야 합니다.')
+      .max(50, '기본 손절 비율은 50% 이하여야 합니다.')
+      .optional(),
+    defaultTakeProfitPercent: z
+      .number()
+      .finite()
+      .min(0.5, '기본 익절 비율은 0.5% 이상이어야 합니다.')
+      .max(200, '기본 익절 비율은 200% 이하여야 합니다.')
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.defaultMarginPercent === undefined ||
+      data.maxMarginPercent === undefined ||
+      data.defaultMarginPercent <= data.maxMarginPercent,
+    {
+      message: '기본 증거금 비율은 1회 최대 증거금 비율을 초과할 수 없습니다.',
+      path: ['defaultMarginPercent'],
+    },
+  );
+
+export const createCopilotSessionSchema = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+  activeSymbol: symbolSchema.optional(),
+});
+
+export const sendCopilotMessageSchema = z.object({
+  content: z
+    .string()
+    .trim()
+    .min(1, '메시지를 입력해 주세요.')
+    .max(2000, '메시지는 최대 2000자까지 입력할 수 있습니다.'),
+  activeSymbol: symbolSchema.optional(),
+  selectedSymbol: symbolSchema.optional(),
+  choiceKind: copilotChoiceKindSchema.optional(),
+});
+
+export const executeCopilotActionSchema = z.object({
+  forcePriceDrift: z.boolean().optional(),
+  overrideOrderType: orderTypeSchema.optional(),
+  sizeMultiplier: z
+    .number()
+    .finite()
+    .min(0.1, '수량 배율은 0.1 이상이어야 합니다.')
+    .max(1, '수량 배율은 1 이하여야 합니다.')
+    .optional(),
+});

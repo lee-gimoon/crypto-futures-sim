@@ -436,6 +436,13 @@ export class TradingEngine {
           where: { userId, status: 'OPEN' },
           data: { status: 'CANCELED', lockedMargin: 0 },
         });
+        await tx.copilotMessage.updateMany({
+          where: {
+            actionStatus: 'PENDING',
+            session: { userId },
+          },
+          data: { actionStatus: 'EXPIRED' },
+        });
 
         const updatedUser = await tx.user.update({
           where: { id: userId },

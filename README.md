@@ -26,6 +26,11 @@
   - `/trade/:symbol`: 3컬럼 다크 트레이딩 터미널, TradingView Lightweight Charts (KST 시간축, 호버 캔들 OHLCV · 등락률(%) · 진폭 표시, 진입가 · 청산가 · TP/SL 실시간 수평선), 클릭 입력 호가창, 포지션/주문 관리 탭
   - `/portfolio`: 총자산 · uPnL · 실현손익 · ROI% · 승률 · Profit Factor · KST 수익 곡선(Equity Curve) · 원장 내역
   - `/leaderboard`: 전체 등록 유저 실시간 마크가 반영 수익률(`ROI%`) · 실현손익 · 승률 랭킹
+- **AI 트레이딩 코파일럿 (AI Trading Copilot)**
+  - 전역 우측 슬라이드 드로어(`TopNav` · 우하단 플로팅 토글)에서 자연어 시황 분석 및 선물 매매 실행(SSE 실시간 진행 상태 표시)
+  - 실시간 `MarketHub` 시세 · 서버 기술지표(`EMA`/`RSI`/`ATR`/지지·저항/호가 불균형) · Binance 공개 파생지표(OI · 롱/숏 비율 · 테이커 비율) · Google Gemini API(`@google/genai`) + Google Search Grounding 2-스텝 파이프라인 (`COPILOT_MODE=auto`에서 키 미설정/`MARKET_MODE=mock` 시 결정적 `MockCopilotProvider` 자동 폴백)
+  - 종목 미지정 시 0ms `[BTCUSDT]/[ETHUSDT]/[SOLUSDT]` 선택지 칩, `LOW` 확신 시 `[관망 유지]/[조건부 지정가]/[소액 시장가]` 보류 선택지
+  - 서버 `futures-math` 재계산 및 하드 가드레일(최대 레버리지·1회 최대 비중·반대 포지션 반전·시세 >1% 급변 `PRICE_DRIFT` 재확인), 1클릭 승인 카드 & 자동 실행 토글, 유저별 리스크 프리셋·대화 세션 SQLite 영속화 및 계좌 리셋 시 `PENDING` 카드 자동 만료(`EXPIRED`)
 
 ---
 
@@ -34,8 +39,8 @@
 | 영역 | 스택 |
 |---|---|
 | Monorepo | TypeScript (`strict`), npm Workspaces (Node.js 22/24+) |
-| Shared (`packages/shared`) | REST/WebSocket DTO, Zod 스키마, 심볼 상수, 선물 계산 순수 함수 |
-| Backend (`apps/server`) | Fastify 5, `@fastify/websocket`, `@fastify/jwt`, `@fastify/cookie`, Prisma 6, SQLite |
+| Shared (`packages/shared`) | REST/WebSocket/Copilot DTO, Zod 스키마, 심볼 상수, 선물 계산 · 기술지표 순수 함수 |
+| Backend (`apps/server`) | Fastify 5, `@fastify/websocket`, `@fastify/jwt`, `@fastify/cookie`, `@google/genai`, Prisma 6, SQLite |
 | Frontend (`apps/web`) | React 19, Vite 7, Tailwind CSS v4, Zustand, TradingView Lightweight Charts |
 | Testing | Vitest (단위 · 엔진/API 통합 · 스토어), Playwright Chromium (E2E) |
 
@@ -46,10 +51,10 @@
 ```text
 crypto-futures-sim/
 ├── packages/
-│   └── shared/                 # 공유 계약(DTO), Zod 스키마, 선물 수식, 단위 테스트
+│   └── shared/                 # 공유 계약(DTO), Zod 스키마, 선물 수식 · 기술지표, 단위 테스트
 ├── apps/
-│   ├── server/                 # Fastify API/WS 서버, Binance 피드, 체결·청산 엔진, Prisma SQLite
-│   └── web/                    # React 트레이딩 터미널, 차트, 포트폴리오, 리더보드
+│   ├── server/                 # Fastify API/WS/SSE 서버, Binance 피드, 체결·청산 엔진, AI 코파일럿, Prisma SQLite
+│   └── web/                    # React 트레이딩 터미널, 차트, AI 코파일럿 드로어, 포트폴리오, 리더보드
 ├── e2e/                        # Playwright 브라우저 E2E 회귀 테스트
 ├── .agents/skills/             # AI 에이전트 작업 런북 스킬 (E2E 회귀 등)
 ├── SPEC.md                     # 상세 기술 설계서 (SSOT)
@@ -118,6 +123,11 @@ npm run dev
 | `JWT_SECRET` | *(필수 설정, 기본값 없음)* | JWT 서명 비밀키 (최소 16자 이상, 32자 이상 랜덤 권장; 미설정·플레이스홀더 시 모든 환경에서 시작 거부) |
 | `MARKET_MODE` | `auto` | 시세 모드: `auto`(실시간 우선 + 자동 폴백), `live`(Binance 강제), `mock`(시뮬레이션) |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin |
+| `COPILOT_MODE` | `auto` | AI 코파일럿 모드: `auto`(`MARKET_MODE=mock` 또는 키 미설정 시 Mock 폴백), `live`(Gemini API 필수), `mock`(결정적 Mock) |
+| `GEMINI_API_KEY` | `""` *(선택)* | Google AI Studio 발급 Gemini API 키 (서버 `.env` 전용, 클라이언트 비노출) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini 2-스텝 파이프라인 모델명 |
+| `COPILOT_RATE_LIMIT_PER_MINUTE` | `6` | 유저별 분당 코파일럿 메시지 호출 상한 (`1..60`) |
+| `COPILOT_DAILY_LIMIT` | `60` | 유저별 UTC 일일 코파일럿 메시지 호출 상한 (`1..1000`) |
 
 ---
 
@@ -157,8 +167,10 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 ## 관련 문서
 
 - [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
+- [docs/COPILOT_SPEC.md](./docs/COPILOT_SPEC.md) — AI 트레이딩 코파일럿 확장 상세 기술 설계서 (SSOT, 구현 완료)
+- [docs/PROMPT_GUIDE.md](./docs/PROMPT_GUIDE.md) — 상황별 실전 프롬프트 가이드 (`SPEC.md` vs `COPILOT_SPEC.md` 구분 · 기능 추가 · 실데이터 검수 · `ship-pr`)
 - [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
-- [TESTING.md](./TESTING.md) — 전체 테스트 목록(33개 파일 · 243개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(40개 파일 · 293개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북
