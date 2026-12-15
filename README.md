@@ -1,8 +1,32 @@
-# CryptoFutures Sim (`crypto-futures-sim`)
+# CryptoFutures Sim (`crypto-futures-sim`) `v1.0.0`
+
+![Version](https://img.shields.io/badge/version-1.0.0-F0B90B?style=flat-square)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-22%20%2F%2024%2B-339933?style=flat-square&logo=node.js&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-44%20files%20%C2%B7%20306%20cases-22C55E?style=flat-square)
 
 **Binance USDT-M Futures** 실시간 공개 시세(`BTCUSDT` · `ETHUSDT` · `SOLUSDT`)를 연동한 풀스택 모의 암호화폐 선물 거래소입니다.
 
-가상 시드 **10,000 USDT**로 실제 선물 거래소와 동일한 환경(시장가 · 지정가 · TP/SL · 격리/교차 마진 · 1x~100x 레버리지 · 실시간 자동 강제청산 · 수수료 · 포트폴리오 통계 · 수익률 리더보드)을 안전하게 시뮬레이션할 수 있습니다.
+가상 시드 **10,000 USDT**로 실제 선물 거래소와 동일한 환경(시장가 · 지정가 · TP/SL · 격리/교차 마진 · 1x~100x 레버리지 · 8시간 펀딩비 정산 · 실시간 자동 강제청산 · 수수료 · AI 트레이딩 코파일럿 · 포트폴리오 통계 · 수익률 리더보드)을 안전하게 시뮬레이션할 수 있습니다.
+
+---
+
+## 화면 미리보기 (Screenshots)
+
+### 1. 프로 트레이딩 터미널 (`/trade/BTCUSDT`)
+실시간 Binance Futures 피드, TradingView 캔들 차트(KST · 진입가/청산가/TP·SL 수평선), 20호가창(보기 필터 · 스프레드 · 매수/매도 잔량 바), 연속 비중 슬라이더 주문창, 실시간 uPnL/펀딩비 포지션 관리 탭을 제공합니다.
+
+![트레이딩 터미널](./docs/screenshots/trade-terminal.png)
+
+### 2. AI 트레이딩 코파일럿 도킹 화면 (`/trade/BTCUSDT` + Split Drawer)
+우측 Push 도킹 패널에서 실시간 시세 · 기술지표(`EMA`/`RSI`/`ATR`) · 파생지표 · 웹 시황을 종합 분석하고, 서버 가드레일로 재검증된 **1클릭 승인 주문 카드**(예상 증거금 · 청산가 · TP/SL)를 제공합니다.
+
+![AI 트레이딩 코파일럿](./docs/screenshots/ai-copilot.png)
+
+### 3. 포트폴리오 대시보드 (`/portfolio`)
+총자산 · ROI% · 실현 손익 · 수수료/펀딩비 · 승률 · MDD와 KST 기반 자산 수익 곡선(Equity Curve), 체결/펀딩/원장 감사 이력 및 원클릭 계좌 리셋을 제공합니다.
+
+![포트폴리오 대시보드](./docs/screenshots/portfolio.png)
 
 ---
 
@@ -124,7 +148,7 @@ npm run dev
 GEMINI_API_KEY="여기에_복사한_키" npm run dev
 ```
 
-> 모델명을 바꾸고 싶다면 `.env`의 `GEMINI_MODEL`에 지정하거나, 실행 전 `$env:GEMINI_MODEL="gemini-4-hydrogen"`(PowerShell)처럼 함께 설정하면 됩니다.
+> 모델명을 바꾸고 싶다면 `.env`의 `GEMINI_MODEL`에 지정하거나, 실행 전 `$env:GEMINI_MODEL="gemini-2.5-pro"`(PowerShell)처럼 함께 설정하면 됩니다.
 
 실행 후 아래 주소로 접속합니다:
 - **프론트엔드:** `http://localhost:5173`
@@ -151,7 +175,7 @@ GEMINI_API_KEY="여기에_복사한_키" npm run dev
 
 ## AI 에이전트 개발 하네스 아키텍처 (Harness Engineering)
 
-이 프로젝트는 AI 코딩 에이전트의 구현 속도를 활용하되, **소프트 가드레일(설계·규칙·런북)**과 **하드 가드레일(정적 치팅 감사·커밋 훅·자동 테스트·CI·코드 오너)**로 구성된 프로젝트 하네스로 코드 품질과 회귀 안정성을 통제합니다. *(6대 영역별 상세 현황 · 자동화 경계 · 추후 로드맵: [docs/HARNESS.md](./docs/HARNESS.md))*
+이 프로젝트는 AI 코딩 에이전트의 구현 속도를 활용하되, **소프트 가드레일**(설계·규칙·런북)과 **하드 가드레일**(정적 치팅 감사·커밋 훅·자동 테스트·CI·코드 오너)로 구성된 프로젝트 하네스로 코드 품질과 회귀 안정성을 통제합니다. *(6대 영역별 상세 현황 · 자동화 경계 · 추후 로드맵: [docs/HARNESS.md](./docs/HARNESS.md))*
 
 ![AI 에이전트 개발 하네스 아키텍처](./docs/harness-architecture.svg)
 
