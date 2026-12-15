@@ -616,7 +616,7 @@ export interface ApiErrorResponse {
   - 숫자 폰트: `tabular-nums` 강제 적용 (가격 떨림 방지)
 - **언어 표기**: 한국어 기본 + 핵심 용어 영문 병기 (`롱 매수 (Long)`, `숏 매도 (Short)`, `격리 (Isolated)`, `교차 (Cross)`, `지정가 (Limit)`, `시장가 (Market)`, `미실현 손익 (uPnL)`, `청산가 (Liq. Price)`).
 - **차트 수평선 및 시간축 (`FuturesChart`, `price-lines.ts`, `CandleLegendBar`)**:
-  - 현재 선택 심볼에 오픈 포지션이 있을 때 TradingView Lightweight Charts에서 **진입가(노랑/골드 실선 `#F0B90B`)**, **청산가(빨강 점선 `#F6465D`)**, **TP(초록 점선 `#0ECB81`)**, **SL(주황 점선 `#F97316`)**를 표시하며, 매 틱마다 라인을 재생성하지 않고 `reconcilePositionPriceLines`로 변경된 라인만 `applyOptions`로 증분 갱신합니다.
+  - 현재 선택 심볼에 오픈 포지션이 있을 때 TradingView Lightweight Charts에서 **진입가**(노랑/골드 실선 `#F0B90B`), **청산가**(빨강 점선 `#F6465D`), **TP**(초록 점선 `#0ECB81`), **SL**(주황 점선 `#F97316`)를 표시하며, 매 틱마다 라인을 재생성하지 않고 `reconcilePositionPriceLines`로 변경된 라인만 `applyOptions`로 증분 갱신합니다.
   - X축(`timeScale.tickMarkFormatter`)·크로스헤어(`localization.timeFormatter`)·캔들 호버 오버레이(`CandleLegendBar`: OHLCV·등락률(%)·진폭)는 모두 로컬 시간(KST)으로 통일합니다.
 - **피드 상태 배지 (`FeedStatusBadge`)**:
   - `BINANCE_LIVE`(`실시간 (Binance)`), `SIMULATED_FALLBACK`(`시뮬레이션 (Simulated)`), `CONNECTING`(`연결 중 (Connecting)`), `DISCONNECTED`(`연결 끊김 (Disconnected)`) 4종 상태를 구분 표기합니다.

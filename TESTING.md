@@ -1,6 +1,6 @@
 # CryptoFutures Sim — 테스트 목록 & 파이프라인 가이드 (`TESTING.md`)
 
-> 이 문서는 **CryptoFutures Sim** 프로젝트의 전체 테스트 구성(44개 파일 · 306개 실행 케이스)과 **로컬 PC(`Stop` 훅 · `test:regression` · `pre-commit`) ↔ GitHub Actions CI(`ci.yml`)**의 정확한 실행 순서 및 동작 방식을 정리한 기준 문서입니다.
+> 이 문서는 **CryptoFutures Sim** 프로젝트의 전체 테스트 구성(44개 파일 · 306개 실행 케이스)과 **로컬 PC**(`Stop` 훅 · `test:regression` · `pre-commit`) ↔ **GitHub Actions CI**(`ci.yml`)의 정확한 실행 순서 및 동작 방식을 정리한 기준 문서입니다.
 
 ---
 
