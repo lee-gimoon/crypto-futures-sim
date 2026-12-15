@@ -115,18 +115,47 @@ describe('scripts/stop-regression-gate.mjs & regression-fingerprint.mjs', () => 
       expect(clean.stderr).toBe('');
       expect(clean.json).toEqual({});
 
-      // 2. Modified + untracked .md docs only -> allow stop
+      // 2. Modified + untracked .md docs, docs/ diagrams, and non-runtime metadata only -> allow stop
       writeFixtureFile(tmpRepo, 'README.md', '# Updated docs\n');
       writeFixtureFile(tmpRepo, 'docs/NOTES.md', 'notes\n');
+      writeFixtureFile(tmpRepo, 'docs/harness-architecture.svg', '<svg></svg>\n');
+      writeFixtureFile(tmpRepo, 'docs/diagrams/preview.png', 'png-bytes\n');
+      writeFixtureFile(tmpRepo, '.gitignore', 'node_modules/\n');
+      writeFixtureFile(tmpRepo, '.gitattributes', '* text=auto\n');
+      writeFixtureFile(tmpRepo, '.editorconfig', 'root = true\n');
+      writeFixtureFile(tmpRepo, '.env.example', 'PORT=4000\n');
+      writeFixtureFile(tmpRepo, 'LICENSE', 'MIT\n');
+      writeFixtureFile(tmpRepo, '.vscode/settings.json', '{}\n');
 
       const docsOnly = runStopGateCli({
         cwd: tmpRepo,
         terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
         executionNum: 0,
       });
       expect(docsOnly.exitCode).toBe(0);
       expect(docsOnly.stderr).toBe('');
       expect(docsOnly.json).toEqual({});
+
+      // 3. App static assets (apps/web/public/**) and runtime/hook configs must NOT be exempt
+      for (const nonExemptPath of [
+        'apps/web/public/favicon.svg',
+        'package.json',
+        'vite.config.ts',
+        '.agents/hooks.json',
+      ]) {
+        writeFixtureFile(tmpRepo, nonExemptPath, '// changed\n');
+        const blocked = runStopGateCli({
+          cwd: tmpRepo,
+          terminationReason: 'NO_TOOL_CALL',
+          continuationActive: false,
+          executionNum: 0,
+        });
+        expect(blocked.exitCode).toBe(0);
+        expect(blocked.json.decision).toBe('continue');
+        expect(blocked.json.reason).toContain(nonExemptPath);
+        fs.rmSync(path.join(tmpRepo, nonExemptPath), { force: true });
+      }
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
@@ -260,7 +289,7 @@ describe('scripts/stop-regression-gate.mjs & regression-fingerprint.mjs', () => 
       expect(waitingBg.exitCode).toBe(0);
       expect(waitingBg.json).toEqual({});
 
-      // Max forced continuations reached (executionNum >= 2) -> allow stop
+      // Legacy fallback when continuationActive is absent: executionNum >= 2 -> allow stop
       const capped = runStopGateCli({
         cwd: tmpRepo,
         terminationReason: 'NO_TOOL_CALL',
@@ -269,6 +298,30 @@ describe('scripts/stop-regression-gate.mjs & regression-fingerprint.mjs', () => 
       });
       expect(capped.exitCode).toBe(0);
       expect(capped.json).toEqual({});
+
+      // New user turn in a long conversation (high cumulative executionNum, continuationActive === false)
+      // must STILL block unverified code edits instead of permanently disarming the Stop hook
+      const newTurnAfterCumulativeExecutions = runStopGateCli({
+        cwd: tmpRepo,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        executionNum: 5,
+        continuationActive: false,
+      });
+      expect(newTurnAfterCumulativeExecutions.exitCode).toBe(0);
+      expect(newTurnAfterCumulativeExecutions.json.decision).toBe('continue');
+      expect(newTurnAfterCumulativeExecutions.json.reason).toContain('packages/shared/src/math.ts');
+
+      // Within the same turn after a Stop hook continuation (continuationActive === true) -> allow stop to avoid infinite loop
+      const alreadyContinuedThisTurn = runStopGateCli({
+        cwd: tmpRepo,
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        executionNum: 1,
+        continuationActive: true,
+      });
+      expect(alreadyContinuedThisTurn.exitCode).toBe(0);
+      expect(alreadyContinuedThisTurn.json).toEqual({});
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
@@ -293,5 +346,46 @@ describe('scripts/stop-regression-gate.mjs & regression-fingerprint.mjs', () => 
     expect(stopEntries.length).toBeGreaterThan(0);
     expect(stopEntries[0]?.command).toContain('stop-regression-gate.mjs');
     expect(stopEntries[0]?.timeout).toBeLessThanOrEqual(30);
+
+    const preCommit = fs.readFileSync(path.join(repoRoot, '.githooks', 'pre-commit'), 'utf8');
+    expect(preCommit).toContain('regression-fingerprint.mjs');
+    expect(preCommit).toContain('--staged-exempt');
   });
+
+  it('evaluates --staged-exempt CLI accurately for pre-commit skipping (including renames)', async () => {
+    const tmpRepo = await createTempGitRepo();
+    const fingerprintScriptPath = path.join(repoRoot, 'scripts', 'regression-fingerprint.mjs');
+
+    const runStagedExempt = () =>
+      spawnSync(process.execPath, [fingerprintScriptPath, '--staged-exempt'], {
+        cwd: tmpRepo,
+        encoding: 'utf8',
+      });
+
+    try {
+      // 1. Nothing staged -> exit 1 (do not skip blindly)
+      expect(runStagedExempt().status).toBe(1);
+
+      // 2. Only exempt docs/image/metadata staged -> exit 0 (safe to skip)
+      writeFixtureFile(tmpRepo, 'README.md', '# Docs\n');
+      writeFixtureFile(tmpRepo, 'docs/harness-architecture.svg', '<svg></svg>\n');
+      writeFixtureFile(tmpRepo, '.gitignore', 'dist/\n');
+      await runGit(tmpRepo, ['add', 'README.md', 'docs/harness-architecture.svg', '.gitignore']);
+      expect(runStagedExempt().status).toBe(0);
+
+      // 3. Adding a non-exempt app static asset -> exit 1 (must run checks)
+      writeFixtureFile(tmpRepo, 'apps/web/public/favicon.svg', '<svg></svg>\n');
+      await runGit(tmpRepo, ['add', 'apps/web/public/favicon.svg']);
+      expect(runStagedExempt().status).toBe(1);
+
+      await runGit(tmpRepo, ['reset', '--hard', 'HEAD']);
+
+      // 4. Renaming a code file into an exempt docs/ path -> exit 1 (origPath is non-exempt)
+      fs.mkdirSync(path.join(tmpRepo, 'docs'), { recursive: true });
+      await runGit(tmpRepo, ['mv', 'packages/shared/src/math.ts', 'docs/math.svg']);
+      expect(runStagedExempt().status).toBe(1);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

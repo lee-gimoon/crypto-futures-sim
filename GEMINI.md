@@ -35,8 +35,8 @@
 ## 4. 시점별 테스트 & 회귀 검증 규칙 (Verification Gate)
 코드 변경 후 완료 보고·커밋·푸시는 아래 **실제 작업 순서(4단계)**를 따라 **에러 0건**으로 검증한다:
 1. **1단계 · 로컬 회귀 검증 (구현 직후 · 완료 보고 및 커밋 전 필수 — `.agents/hooks.json` `Stop` 훅 자동 강제)**:
-   - 작업 중 빠른 확인은 `npm run lint`, `npm run typecheck`, `npm run build`, `npm test`로 수행할 수 있으나, 코드(비-`.md`) 변경 완료 보고 전에는 `npm run test:regression`(Guardrail Audit → Prisma Generate → ESLint → Typecheck → Build → Vitest+V8 커버리지 → 프로덕션 빌드 Playwright E2E 7단계 일괄 게이트)을 0에러로 통과시켜 최신 통과 영수증을 발급해야 한다.
-   - **기계적 강제**: `.agents/hooks.json`의 `Stop` 훅(`scripts/stop-regression-gate.mjs`)이 코드 변경분 지문과 통과 영수증을 1초 만에 대조해, 미통과 시 에이전트 종료를 차단(`{"decision":"continue"}`)한다.
+   - 작업 중 빠른 확인은 `npm run lint`, `npm run typecheck`, `npm run build`, `npm test`로 수행할 수 있으나, 런타임·실행 설정 변경(면제 대상인 `**/*.md` · `docs/` 이미지 · `.gitignore`/`.gitattributes`/`.editorconfig`/`.env.example`/`LICENSE`/`.vscode/**` 제외) 완료 보고 전에는 `npm run test:regression`(Guardrail Audit → Prisma Generate → ESLint → Typecheck → Build → Vitest+V8 커버리지 → 프로덕션 빌드 Playwright E2E 7단계 일괄 게이트)을 0에러로 통과시켜 최신 통과 영수증을 발급해야 한다.
+   - **기계적 강제**: `.agents/hooks.json`의 `Stop` 훅(`scripts/stop-regression-gate.mjs`)이 변경분 지문과 통과 영수증을 1초 만에 대조해, 미통과 시 매 새 턴(`continuationActive === false`)마다 에이전트 종료를 차단(`{"decision":"continue"}`)한다.
    - **버그 수정 시 (회귀 방지 원칙 — 필수)**: 프로덕션 코드를 수정하기 전에 **해당 버그를 재현하는 실패 테스트(Vitest 또는 Playwright)**를 먼저 추가하고, 수정 후 신규 재현 테스트와 기존 전체 회귀 스위트가 0실패로 통과해야만 완료로 보고한다.
 2. **2단계 · 실데이터 브라우저 시각 검수 (주요 UI·차트 변경 / 릴리즈 전, 커밋 전)**:
    - `MARKET_MODE=auto`(실제 Binance Futures 실시간 피드, 포트 `4000`/`5173`) 상태에서 화면 레이아웃, 차트 수평선(진입가·청산가·TP/SL), Console/Network 0에러를 직접 검증한다.
@@ -50,5 +50,5 @@
 ## 5. Git 운영 규칙
 - 마일스톤(초기 세팅, 설계 확정, 공통 뼈대, 기능 구현, 검증 완료) 단위로 의미 있는 커밋을 남긴다.
 - 동작하지 않거나 빌드·회귀 테스트가 깨진 상태의 코드는 메인 브랜치에 커밋하지 않는다.
-- **하네스 파일 보호 규칙**: 검증·훅·CI·린트·타입·커버리지 설정(`.githooks/`, `.github/workflows/`, `.github/CODEOWNERS`, `eslint.config.mjs`, `tsconfig.base.json`, `tsconfig.e2e.json`, `playwright.config.ts`, `vitest.config.ts`, `scripts/audit-guardrails.mjs`, `scripts/run-regression.mjs`, `scripts/install-hooks.mjs`, `scripts/start-e2e-server.mjs`)은 사용자의 명시적 요청 없이 임의로 수정하지 않으며, 에이전트가 임의로 `git commit --no-verify`나 `ALLOW_HARNESS_EDIT=1`을 사용해 게이트를 우회하지 않는다.
+- **하네스 파일 보호 규칙**: 검증·훅·CI·린트·타입·커버리지 설정(`.agents/hooks.json`, `.githooks/`, `.github/workflows/`, `.github/CODEOWNERS`, `eslint.config.mjs`, `tsconfig.base.json`, `tsconfig.e2e.json`, `playwright.config.ts`, `vitest.config.ts`, `scripts/audit-guardrails.mjs`, `scripts/run-regression.mjs`, `scripts/install-hooks.mjs`, `scripts/start-e2e-server.mjs`, `scripts/stop-regression-gate.mjs`, `scripts/regression-fingerprint.mjs`)은 사용자의 명시적 요청 없이 임의로 수정하지 않으며, 에이전트가 임의로 `git commit --no-verify`나 `ALLOW_HARNESS_EDIT=1`을 사용해 게이트를 우회하지 않는다.
 - 병렬 개발(`/teamwork`) 시 워커별 배타적 소유 경로(`SPEC.md` 섹션 8)를 준수한다.

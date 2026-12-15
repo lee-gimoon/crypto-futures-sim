@@ -188,7 +188,7 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 - [docs/COPILOT_SPEC.md](./docs/COPILOT_SPEC.md) — AI 트레이딩 코파일럿 확장 상세 기술 설계서 (SSOT, 구현 완료)
 - [docs/PROMPT_GUIDE.md](./docs/PROMPT_GUIDE.md) — 상황별 실전 프롬프트 가이드 (`SPEC.md` vs `COPILOT_SPEC.md` 구분 · 기능 추가 · 실데이터 검수 · `ship-pr`)
 - [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
-- [TESTING.md](./TESTING.md) — 전체 테스트 목록(40개 파일 · 293개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(44개 파일 · 306개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북

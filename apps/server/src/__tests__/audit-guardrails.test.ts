@@ -91,6 +91,9 @@ async function createTempGitRepo(): Promise<string> {
   writeFixtureFile(tmpDir, 'scripts/run-regression.mjs', '// regression\n');
   writeFixtureFile(tmpDir, 'scripts/install-hooks.mjs', '// install\n');
   writeFixtureFile(tmpDir, 'scripts/start-e2e-server.mjs', '// e2e\n');
+  writeFixtureFile(tmpDir, 'scripts/stop-regression-gate.mjs', '// stop gate\n');
+  writeFixtureFile(tmpDir, 'scripts/regression-fingerprint.mjs', '// fingerprint\n');
+  writeFixtureFile(tmpDir, '.agents/hooks.json', '{}\n');
   writeFixtureFile(tmpDir, '.githooks/pre-commit', '#!/usr/bin/env sh\n');
   writeFixtureFile(tmpDir, '.github/workflows/ci.yml', 'name: CI\n');
   writeFixtureFile(tmpDir, '.github/CODEOWNERS', '/.githooks/ @owner\n');
@@ -122,6 +125,9 @@ describe('scripts/audit-guardrails.mjs harness protection', () => {
         'scripts/run-regression.mjs',
         'scripts/install-hooks.mjs',
         'scripts/start-e2e-server.mjs',
+        'scripts/stop-regression-gate.mjs',
+        'scripts/regression-fingerprint.mjs',
+        '.agents/hooks.json',
       ];
 
       for (const relPath of protectedTargets) {
@@ -267,5 +273,8 @@ describe('scripts/audit-guardrails.mjs harness protection', () => {
     expect(codeowners).toContain('vitest.config.ts');
     expect(codeowners).toContain('/scripts/audit-guardrails.mjs');
     expect(codeowners).toContain('/scripts/run-regression.mjs');
+    expect(codeowners).toContain('/scripts/stop-regression-gate.mjs');
+    expect(codeowners).toContain('/scripts/regression-fingerprint.mjs');
+    expect(codeowners).toContain('/.agents/hooks.json');
   });
 });

@@ -14,3 +14,6 @@ vitest.config.ts @lee-gimoon
 /scripts/run-regression.mjs @lee-gimoon
 /scripts/install-hooks.mjs @lee-gimoon
 /scripts/start-e2e-server.mjs @lee-gimoon
+/scripts/stop-regression-gate.mjs @lee-gimoon
+/scripts/regression-fingerprint.mjs @lee-gimoon
+/.agents/hooks.json @lee-gimoon

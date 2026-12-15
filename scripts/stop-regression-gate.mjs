@@ -60,12 +60,18 @@ export function evaluateStopGate(payload = {}) {
     return {};
   }
 
-  const executionNum =
-    typeof payload.executionNum === 'number' && Number.isFinite(payload.executionNum)
-      ? payload.executionNum
-      : 0;
-  if (executionNum >= MAX_FORCED_CONTINUATIONS) {
-    return {};
+  if (typeof payload.continuationActive === 'boolean') {
+    if (payload.continuationActive) {
+      return {};
+    }
+  } else {
+    const executionNum =
+      typeof payload.executionNum === 'number' && Number.isFinite(payload.executionNum)
+        ? payload.executionNum
+        : 0;
+    if (executionNum >= MAX_FORCED_CONTINUATIONS) {
+      return {};
+    }
   }
 
   const startDir = resolveStartDir(payload);
