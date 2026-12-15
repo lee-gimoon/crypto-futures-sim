@@ -33,11 +33,11 @@
 - **문서 동기화 규칙**: 기능·API/DB 스키마·환경 변수·테스트 스위트·아키텍처 변경 완료 시, 영향받는 문서(`SPEC.md`, `docs/COPILOT_SPEC.md`, `README.md`, `TESTING.md`, `REVIEW_GUIDE.md`, `docs/HARNESS.md`)를 실제 코드 상태에 맞춰 함께 동기화한다. 미구현 설계는 '구현 예정'으로 구분해 코드와 문서 간 괴리를 방지한다.
 
 ## 4. 시점별 테스트 & 회귀 검증 규칙 (Verification Gate)
-코드 변경 후 완료 보고·커밋·푸시는 아래 **실제 작업 순서(4단계)**를 따라 **에러 0건**으로 검증한다:
+코드 변경 후 완료 보고·커밋·푸시는 아래 **실제 작업 순서**(4단계)를 따라 **에러 0건**으로 검증한다:
 1. **1단계 · 로컬 회귀 검증 (구현 직후 · 완료 보고 및 커밋 전 필수 — `.agents/hooks.json` `Stop` 훅 자동 강제)**:
    - 작업 중 빠른 확인은 `npm run lint`, `npm run typecheck`, `npm run build`, `npm test`로 수행할 수 있으나, 런타임·실행 설정 변경(면제 대상인 `**/*.md` · `docs/` 이미지 · `.gitignore`/`.gitattributes`/`.editorconfig`/`.env.example`/`LICENSE`/`.vscode/**` 제외) 완료 보고 전에는 `npm run test:regression`(Guardrail Audit → Prisma Generate → ESLint → Typecheck → Build → Vitest+V8 커버리지 → 프로덕션 빌드 Playwright E2E 7단계 일괄 게이트)을 0에러로 통과시켜 최신 통과 영수증을 발급해야 한다.
    - **기계적 강제**: `.agents/hooks.json`의 `Stop` 훅(`scripts/stop-regression-gate.mjs`)이 변경분 지문과 통과 영수증을 1초 만에 대조해, 미통과 시 매 새 턴(`continuationActive === false`)마다 에이전트 종료를 차단(`{"decision":"continue"}`)한다.
-   - **버그 수정 시 (회귀 방지 원칙 — 필수)**: 프로덕션 코드를 수정하기 전에 **해당 버그를 재현하는 실패 테스트(Vitest 또는 Playwright)**를 먼저 추가하고, 수정 후 신규 재현 테스트와 기존 전체 회귀 스위트가 0실패로 통과해야만 완료로 보고한다.
+   - **버그 수정 시 (회귀 방지 원칙 — 필수)**: 프로덕션 코드를 수정하기 전에 **해당 버그를 재현하는 실패 테스트**(Vitest 또는 Playwright)를 먼저 추가하고, 수정 후 신규 재현 테스트와 기존 전체 회귀 스위트가 0실패로 통과해야만 완료로 보고한다.
 2. **2단계 · 실데이터 브라우저 시각 검수 (주요 UI·차트 변경 / 릴리즈 전, 커밋 전)**:
    - `MARKET_MODE=auto`(실제 Binance Futures 실시간 피드, 포트 `4000`/`5173`) 상태에서 화면 레이아웃, 차트 수평선(진입가·청산가·TP/SL), Console/Network 0에러를 직접 검증한다.
 3. **3단계 · 커밋 직전 게이트 (`git commit` 시 자동 발동)**:

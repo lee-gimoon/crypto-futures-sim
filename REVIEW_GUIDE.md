@@ -1,7 +1,7 @@
 # CryptoFutures Sim — 에이전틱 엔지니어링 코드 분석 & 리뷰 가이드 (`REVIEW_GUIDE.md`)
 
 > 이 문서는 AI 코딩 에이전트로 구현된 풀스택 모노레포(**CryptoFutures Sim**)를 **글로벌 실무 시니어/스태프 엔지니어의 방식**으로 파악하고 감사하기 위한 실전 가이드입니다.  
-> 모든 파일을 폴더 위에서부터 한 줄씩 읽지 않고, **아키텍처 우선(Architecture-First) · 리스크 기반 정독(Risk-First) · 수직 관통 추적(Vertical Slice) · 검증 하네스 감사(Verifying the Verifiers)** 순서로 접근해 **이해 부채(Comprehension Debt)**를 해소하는 데 목적이 있습니다.
+> 모든 파일을 폴더 위에서부터 한 줄씩 읽지 않고, **아키텍처 우선(Architecture-First) · 리스크 기반 정독(Risk-First) · 수직 관통 추적(Vertical Slice) · 검증 하네스 감사(Verifying the Verifiers)** 순서로 접근해 **이해 부채**(Comprehension Debt)를 해소하는 데 목적이 있습니다.
 
 ---
 
@@ -15,7 +15,7 @@
 - **바이브코딩 (Vibe Coding)**: 코드와 아키텍처를 거의 보지 않고 프롬프트와 실행 결과 화면만으로 빠르게 만드는 프로토타이핑 방식.
 
 ### 1.2 현업의 현실과 이 가이드의 위치
-- **평소 팀 실무와의 차이**: 현업 팀에서는 보통 프로젝트를 끝낸 뒤 한꺼번에 읽지 않고, **작은 PR(기능 1개 단위)**마다 짧게 쪼개서 리뷰합니다.
+- **평소 팀 실무와의 차이**: 현업 팀에서는 보통 프로젝트를 끝낸 뒤 한꺼번에 읽지 않고, **작은 PR**(기능 1개 단위)마다 짧게 쪼개서 리뷰합니다.
 - **이 가이드가 필요한 상황**: 이미 AI 에이전트가 전체 레포지토리를 구현해 둔 뒤 사람이 전체를 파악·검수해야 하는 상황은, 실무에서 **신규 프로젝트에 합류해 기존 모노레포를 인수인계(Onboarding)받거나 기술 감사(Audit)를 수행하는 상황**과 동일합니다.
 - **실무자의 최종 목표**: 모든 파일의 모든 줄을 암기하는 것이 아니라, **"아키텍처와 핵심 동작 원리를 설명할 수 있고, 장애나 버그가 터졌을 때 헤매지 않고 빠르게 원인이 있는 계층과 파일을 특정할 수 있는 멘탈 모델(Mental Model)"**을 만드는 것입니다.
 
@@ -77,7 +77,7 @@ flowchart LR
 
 > *"Bad programmers worry about the code. Good programmers worry about data structures and their relationships."* — Linus Torvalds
 
-모노레포에서는 **DB 스키마**와 **공유 패키지(`packages/shared`)**만 정독해도 시스템의 절반 이상이 머리에 잡힙니다.
+모노레포에서는 **DB 스키마**와 **공유 패키지**(`packages/shared`)만 정독해도 시스템의 절반 이상이 머리에 잡힙니다.
 
 - **먼저 열어볼 파일**
   - DB 스키마: [`apps/server/prisma/schema.prisma`](./apps/server/prisma/schema.prisma)
@@ -106,7 +106,7 @@ AI는 겉보기에 깔끔한 코드를 잘 짜지만, **① 보안/인증, ② �
   - 비밀번호 해싱이 랜덤 16-byte 솔트 + `scrypt` + 타이밍 공격 방지(`timingSafeEqual`)를 사용하는가?
   - 회원가입 동시 요청 유니크 충돌(`P2002`)을 500이 아닌 `409 CONFLICT`로 처리하는가?
   - 쿠키 옵션(`httpOnly: true`, `sameSite: 'lax'`, `secure`)이 의도대로 적용되는가?
-  - 모든 보호 API가 `requireAuth`를 거치고, 주문 취소·TP/SL 수정·포지션 청산·격리 마진 조정(`PATCH /api/positions/:symbol/margin`)·펀딩피 이력 조회(`GET /api/account/funding`) 시 반드시 `req.userId` 소유권 검증으로 **타인 리소스 접근(IDOR)**을 차단하는가?
+  - 모든 보호 API가 `requireAuth`를 거치고, 주문 취소·TP/SL 수정·포지션 청산·격리 마진 조정(`PATCH /api/positions/:symbol/margin`)·펀딩피 이력 조회(`GET /api/account/funding`) 시 반드시 `req.userId` 소유권 검증으로 **타인 리소스 접근**(IDOR)을 차단하는가?
   - `/ws` 미인증 연결에는 공개 시세만 전송되고, `ACCOUNT_UPDATE`·`USER_EVENT`는 인증된 `userId` 소켓에만 격리 전송되는가?
 
 #### 축 B · 동시성 & 트랜잭션 원자성 (Concurrency & Atomicity)
@@ -121,7 +121,7 @@ AI는 겉보기에 깔끔한 코드를 잘 짜지만, **① 보안/인증, ② �
 #### 축 C · 비동기 루프 & 백프레셔 (Tick · Funding Loop & Backpressure)
 - **대상 파일**: [`apps/server/src/engine/liquidation-monitor.ts`](./apps/server/src/engine/liquidation-monitor.ts), [`apps/server/src/engine/funding-monitor.ts`](./apps/server/src/engine/funding-monitor.ts)
 - **점검 항목**:
-  - 고빈도 틱 유입 시 `inFlightSymbols` + `pendingRescan` **코얼레싱(Coalescing)**으로 심볼당 1개 평가 루프만 실행하고, 실행 중 새 틱이 오면 1회만 재스캔하도록 백프레셔를 제어하는가?
+  - 고빈도 틱 유입 시 `inFlightSymbols` + `pendingRescan` **코얼레싱**(Coalescing)으로 심볼당 1개 평가 루프만 실행하고, 실행 중 새 틱이 오면 1회만 재스캔하도록 백프레셔를 제어하는가?
   - 피드 폴백(`SIMULATED_FALLBACK`) 또는 `live` 미연결 상태에서 `isLiquidationMonitoringActive()`가 `false`를 반환해 **허위 강제청산과 지연 펀딩 정산을 차단**하는가?
   - [`liquidation-settlement.ts`](./apps/server/src/engine/liquidation-settlement.ts)가 불필요한 쓰기 락을 피하기 위해 **사전 읽기 프리체크(Fast Pre-Check)** 후 청산 대상이 있을 때만 쓰기 트랜잭션을 여는가?
   - [`funding-monitor.ts`](./apps/server/src/engine/funding-monitor.ts)가 롤오버 이벤트 + 1초 타이머의 이중 트리거를 `settledSlots`와 DB 유니크 제약으로 중복 차단하고, 60초 초과 오프라인 갭에서는 과거 펀딩피를 소급 정산하지 않고 건너뛰는가?
@@ -140,7 +140,7 @@ AI는 겉보기에 깔끔한 코드를 잘 짜지만, **① 보안/인증, ② �
 
 ### 4단계 · [흐름 추적] 수직 관통 트레이싱 — 대표 시나리오 2개
 
-프론트엔드 컴포넌트를 파일별로 훑지 말고, **시스템을 가로지르는 대표 시나리오 2개(사용자 주도 쓰기 1개 + 서버 주도 비동기 1개)**만 끝에서 끝까지 따라갑니다.
+프론트엔드 컴포넌트를 파일별로 훑지 말고, **시스템을 가로지르는 대표 시나리오 2개**(사용자 주도 쓰기 1개 + 서버 주도 비동기 1개)만 끝에서 끝까지 따라갑니다.
 
 #### Slice A · 사용자 주도 쓰기 흐름 (시장가 주문 → 체결 → 화면 반영)
 ```mermaid
@@ -262,7 +262,7 @@ npm run test:regression
 | **코드베이스 문서화·요약** | **DeepWiki**, **Repomix** | 레포 전체를 모듈별 위키 및 아키텍처 개요로 구조화 |
 
 ### 5.3 적대적 AI 교차 리뷰 (Fresh Session Red-Teaming)
-Anthropic 등 실무 가이드에서 권장하듯, **코드를 작성한 대화 맥락이 전혀 없는 새 세션(또는 다른 모델)**에게 감사관 역할을 맡겨 맹점을 교차 검증합니다.
+Anthropic 등 실무 가이드에서 권장하듯, **코드를 작성한 대화 맥락이 전혀 없는 새 세션**(또는 다른 모델)에게 감사관 역할을 맡겨 맹점을 교차 검증합니다.
 
 ```text
 [교차 리뷰 프롬프트 예시]

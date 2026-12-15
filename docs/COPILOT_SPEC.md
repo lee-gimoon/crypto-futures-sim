@@ -1,6 +1,6 @@
 # AI 트레이딩 코파일럿 기술 설계서 & 구현 계획 (`docs/COPILOT_SPEC.md`)
 
-> 본 문서는 **CryptoFutures Sim**의 확장 모듈인 **AI 트레이딩 코파일럿(AI Trading Copilot)**의 단일 진실 공급원(SSOT)이자, 다른 세션에서 바로 구현을 시작할 수 있도록 정리한 완결판 구현 계획서입니다.  
+> 본 문서는 **CryptoFutures Sim**의 확장 모듈인 **AI 트레이딩 코파일럿**(AI Trading Copilot)의 단일 진실 공급원(SSOT)이자, 다른 세션에서 바로 구현을 시작할 수 있도록 정리한 완결판 구현 계획서입니다.  
 > 거래소 코어 아키텍처·선물 계산 공식·기존 API는 루트 [SPEC.md](../SPEC.md)를 따릅니다.
 
 ---
@@ -21,7 +21,7 @@
 | **리스크 프리셋 & 하드 가드레일** | 유저 커스터마이즈 설정 DB 저장(기본: 미지정 시 가용 잔고 `10%`, `ISOLATED`, 자동 TP/SL `+6%/-3%`, 최대 `20x`, 1회 최대 `25%`). **반대 포지션 반전** 및 **시세 급변(>1.0%)** 시 자동 실행 ON이어도 강제 확인 전환 |
 | **종목 미지정 UX** | 매매/분석 요청에 종목(`BTC/ETH/SOL`)이 명시되지 않고 세션 컨텍스트도 없을 경우, **LLM/웹 검색 호출 없이 0ms 즉시 `[BTCUSDT]` `[ETHUSDT]` `[SOLUSDT]` 선택 버튼 제시** → 클릭 시 원래 요청(`pendingPrompt`)을 이어받아 해당 종목만 집중 분석·진입 |
 | **확신 낮음(LOW) UX** | 지표·뉴스 충돌로 `confidence === 'LOW'`이면 자동 실행 ON이어도 진입 보류 + **`[관망 유지]` / `[조건부 지정가 걸기]` / `[소액(절반 비중) 시장가 진입]`** 선택 버튼 제시 |
-| **UI 배치 & 전송 방식** | **데스크톱 우측 Push 도킹 + 드래그 리사이즈(`320~560px`, `TopNav` 아래 정렬, 모바일 `< 1024px`만 오버레이)** + `TopNav` 단일 토글 버튼(`/trade`, `/portfolio` 전역 접근, 가용 너비 부족 시 `TradePage` 호가를 차트 탭으로 자동 압축해 주문창·코파일럿 비겹침 보장). **`POST /messages/stream` SSE(`text/event-stream`)**로 단계별 진행 상태 실시간 표시 및 마크다운 렌더링(`CopilotMarkdown`) |
+| **UI 배치 & 전송 방식** | **데스크톱 우측 Push 도킹 + 드래그 리사이즈(`320~560px`, `TopNav` 아래 정렬, 모바일 `< 1024px`만 오버레이)** + `TopNav` 단일 토글 버튼(`/trade`, `/portfolio` 전역 접근, 가용 너비 부족 시 `TradePage` 호가를 차트 탭으로 자동 압축해 주문창·코파일럿 비겹침 보장). **`POST /messages/stream` SSE**(`text/event-stream`)로 단계별 진행 상태 실시간 표시 및 마크다운 렌더링(`CopilotMarkdown`) |
 | **DB 영속화 & 계좌 리셋** | SQLite Prisma에 설정(`UserCopilotPreference`), 세션(`CopilotSession`), 메시지(`CopilotMessage`: 출처·선택지·액션 카드 상태 포함) 영속 저장. 드로어 상단 **새 대화 + 최근 세션 드롭다운**. `TradingEngine.resetAccount()` 트랜잭션에서 기존 대화는 보존하되 `PENDING` 상태 제안 카드만 `EXPIRED`로 원자적 만료 |
 
 ---
