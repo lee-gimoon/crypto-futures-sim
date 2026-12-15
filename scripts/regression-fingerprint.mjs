@@ -3,9 +3,28 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
 export const RECEIPT_FILENAME = 'antigravity-regression-receipt.json';
 export const RECEIPT_VERSION = 1;
+
+const DOC_ASSET_EXTENSIONS = new Set([
+  '.svg',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.pdf',
+]);
+
+const EXEMPT_EXACT_PATHS = new Set([
+  '.gitignore',
+  '.gitattributes',
+  '.editorconfig',
+  '.env.example',
+  'license',
+]);
 
 function normalizeRelPath(filePath) {
   return filePath.split(path.sep).join('/');
@@ -14,7 +33,23 @@ function normalizeRelPath(filePath) {
 export function isGateRelevantPath(relPath) {
   const normalized = normalizeRelPath(relPath).trim();
   if (!normalized) return false;
-  return !normalized.toLowerCase().endsWith('.md');
+  const lower = normalized.toLowerCase();
+
+  // Tier 0 exempt: Markdown documentation (including .agents/skills/**/SKILL.md)
+  if (lower.endsWith('.md')) return false;
+
+  // Tier 0 exempt: Documentation diagrams/images under docs/ only (never apps/web/public/**)
+  if (lower.startsWith('docs/')) {
+    const ext = path.posix.extname(lower);
+    if (DOC_ASSET_EXTENSIONS.has(ext)) return false;
+  }
+
+  // Tier 0 exempt: Non-runtime git/editor/env-example/license metadata
+  if (EXEMPT_EXACT_PATHS.has(lower) || lower.startsWith('.vscode/')) {
+    return false;
+  }
+
+  return true;
 }
 
 function runGit(cwd, args, options = {}) {
@@ -196,4 +231,60 @@ export function writeRegressionReceipt(startDir = process.cwd()) {
     written: true,
     receipt,
   };
+}
+
+export function parseStagedNameStatusZ(rawOutput) {
+  const entries = [];
+  const tokens = rawOutput.split('\0');
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const status = tokens[i];
+    if (!status) continue;
+    const isRenameOrCopy = status.startsWith('R') || status.startsWith('C');
+
+    if (isRenameOrCopy) {
+      const origPath = tokens[i + 1] ? normalizeRelPath(tokens[i + 1]) : '';
+      const newPath = tokens[i + 2] ? normalizeRelPath(tokens[i + 2]) : '';
+      i += 2;
+      if (origPath || newPath) {
+        entries.push({ status, path: newPath, origPath: origPath || null });
+      }
+    } else {
+      const filePath = tokens[i + 1] ? normalizeRelPath(tokens[i + 1]) : '';
+      i += 1;
+      if (filePath) {
+        entries.push({ status, path: filePath, origPath: null });
+      }
+    }
+  }
+
+  return entries;
+}
+
+export function areStagedFilesAllExempt(startDir = process.cwd()) {
+  const ctx = resolveRepoContext(startDir);
+  if (!ctx) return false;
+
+  const raw = runGit(ctx.repoRoot, ['diff', '--cached', '--name-status', '-z']);
+  const entries = parseStagedNameStatusZ(raw);
+  if (entries.length === 0) return false;
+
+  return entries.every(
+    (entry) =>
+      !isGateRelevantPath(entry.path) &&
+      !(entry.origPath ? isGateRelevantPath(entry.origPath) : false),
+  );
+}
+
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const entryPath = path.resolve(process.argv[1]);
+  const modulePath = fileURLToPath(import.meta.url);
+  return process.platform === 'win32'
+    ? entryPath.toLowerCase() === modulePath.toLowerCase()
+    : entryPath === modulePath;
+}
+
+if (isDirectExecution() && process.argv.includes('--staged-exempt')) {
+  process.exit(areStagedFilesAllExempt(process.cwd()) ? 0 : 1);
 }

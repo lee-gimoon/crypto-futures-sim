@@ -5,10 +5,36 @@ on:
     branches: [main, master]
     paths-ignore:
       - '**/*.md'
+      - 'docs/**/*.svg'
+      - 'docs/**/*.png'
+      - 'docs/**/*.jpg'
+      - 'docs/**/*.jpeg'
+      - 'docs/**/*.webp'
+      - 'docs/**/*.gif'
+      - 'docs/**/*.pdf'
+      - '.gitignore'
+      - '.gitattributes'
+      - '.editorconfig'
+      - '.env.example'
+      - 'LICENSE'
+      - '.vscode/**'
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     paths-ignore:
       - '**/*.md'
+      - 'docs/**/*.svg'
+      - 'docs/**/*.png'
+      - 'docs/**/*.jpg'
+      - 'docs/**/*.jpeg'
+      - 'docs/**/*.webp'
+      - 'docs/**/*.gif'
+      - 'docs/**/*.pdf'
+      - '.gitignore'
+      - '.gitattributes'
+      - '.editorconfig'
+      - '.env.example'
+      - 'LICENSE'
+      - '.vscode/**'
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

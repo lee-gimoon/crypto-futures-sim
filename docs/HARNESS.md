@@ -20,7 +20,7 @@
 |---|---|---|---|
 | **1. 컨텍스트 · 절차** | ✅ 탄탄 | [`GEMINI.md`](../GEMINI.md), [`SPEC.md`](../SPEC.md), [`run-regression-e2e/SKILL.md`](../.agents/skills/run-regression-e2e/SKILL.md), [`ship-pr/SKILL.md`](../.agents/skills/ship-pr/SKILL.md), [`REVIEW_GUIDE.md`](../REVIEW_GUIDE.md), `packages/shared` 단일 계약 | UI·다이어그램 변경 시 스크린샷 자가 검수 스킬화 |
 | **2. 정적 · 아키텍처 가드레일** | ✅ 강함 | [`audit-guardrails.mjs`](../scripts/audit-guardrails.mjs)(`any`·우회주석·테스트 변조·하네스 보호), [`eslint.config.mjs`](../eslint.config.mjs), [`tsconfig.base.json`](../tsconfig.base.json), [`pre-commit`](../.githooks/pre-commit) | 포매터(Prettier) 강제, 파일 300줄·모듈 의존성 경계 린트 |
-| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 39파일·278케이스(`fast-check` PBT + V8 임계치), Playwright E2E 5파일·27케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
+| **3. 자동 검증 · 결정적 테스트** | ✅ 최상급 | [`.agents/hooks.json`](../.agents/hooks.json)(`Stop` 훅 1초 영수증 게이트), [`run-regression.mjs`](../scripts/run-regression.mjs) 7단계 Fail-Fast, Vitest 39파일·279케이스(`fast-check` PBT + V8 임계치), Playwright E2E 5파일·27케이스(격리 포트 `4001`/`5174` + `e2e.db` 자동 초기화 + `MARKET_MODE=mock`) | — |
 | **4. 보안 · 권한 · 공급망** | 🟡 부분 구현 | [`.github/CODEOWNERS`](../.github/CODEOWNERS), `--protect-harness`, `JWT_SECRET` Fail-Fast, `/api/test/*` 3중 킬스위치 | GitHub 서버 측 Ruleset 강제, Secret Scanning(`gitleaks`), `npm audit` CI 게이트 |
 | **5. 시각 · 성능 · 접근성** | 🟡 기초 단계 | E2E 콘솔·네트워크·4xx/5xx 0에러 검사, 수동 `/browser` 실데이터(`MARKET_MODE=auto`) 검수 | Visual Regression 스냅샷 비교, Vite 번들 크기 예산(코드 스플리팅), Lighthouse CI |
 | **6. 배포 · 운영 · 관측성** | ⚪ 미도입 | 로컬 개발 + GitHub Actions CI 검증 단계 | PR 프리뷰 배포, 배포 후 스모크 테스트, 운영 에러 수집·자동 회귀 분석 |
@@ -42,15 +42,16 @@
 
 - **대화 시작 시**: [`GEMINI.md`](../GEMINI.md)가 에이전트 규칙으로 자동 주입
 - **1단계 에이전트 턴 종료 시** ([`.agents/hooks.json`](../.agents/hooks.json) → [`scripts/stop-regression-gate.mjs`](../scripts/stop-regression-gate.mjs)):
-  - 비-`.md` 코드 변경이 감지되었는데 현재 변경분 지문과 일치하는 `npm run test:regression` 7단계 통과 영수증(`.git/antigravity-regression-receipt.json`)이 없으면 **1초 만에 `{"decision":"continue"}`를 반환해 종료를 차단**하고 전체 회귀 통과를 강제 *(단, 사용자 취소·에러 종료·최대 2회 강제 재시도 도달 시 무한루프 방지 통과)*
+  - 런타임·실행 설정 변경(면제 대상인 `**/*.md` · `docs/**/*.{svg,png,jpg,jpeg,webp,gif,pdf}` · `.gitignore`/`.gitattributes`/`.editorconfig`/`.env.example`/`LICENSE`/`.vscode/**` 제외; `apps/web/public/**` 등 앱 에셋과 빌드/DB/훅 설정은 검증 대상 유지)이 감지되었는데 현재 변경분 지문과 일치하는 `npm run test:regression` 7단계 통과 영수증(`.git/antigravity-regression-receipt.json`)이 없으면 **1초 만에 `{"decision":"continue"}`를 반환해 종료를 차단**하고 전체 회귀 통과를 강제 *(매 새 사용자 턴의 `continuationActive === false`에서 정상 작동하며, 동일 턴 내 1회 재실행 이후 `continuationActive === true` 또는 사용자 취소·에러 종료 시 무한루프 방지 통과 — 미전달 환경은 `executionNum >= 2` 폴백)*
 - **3단계 `git commit` 시** ([`.githooks/pre-commit`](../.githooks/pre-commit)):
   1. `node scripts/audit-guardrails.mjs --staged --protect-harness` *(억제 주석·`any`·테스트 삭제/약화·하네스 보호 파일 변경 차단)*
   2. `npm run lint`
   3. `npm run typecheck`
-  *(단, `.md` 문서만 수정한 커밋은 자동 스킵)*
+  *(단, `regression-fingerprint.mjs --staged-exempt` 기준의 면제 파일만 staged된 커밋은 자동 스킵)*
 - **4단계 `git push` / PR 시** ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):
   1. Job 1: `audit:guardrails` → PR diff 감사(`harness-change` 라벨 없으면 `--protect-harness` 차단) → `db:generate` → `lint` → `typecheck` → `build` → `test:coverage`
   2. Job 2 *(Job 1 통과 시)*: 프로덕션 빌드 대상 `Playwright E2E`
+  *(단, Tier 0 면제 파일만 바뀐 푸시/PR은 `paths-ignore`로 자동 스킵)*
 
 ### ② 에이전트가 지침을 보고 스스로 실행하는 것 *(소프트 트리거)*
 - [`SPEC.md`](../SPEC.md) · [`docs/COPILOT_SPEC.md`](./COPILOT_SPEC.md) 및 `packages/shared` 계약·Zod·`UserLock`+`$transaction` 패턴 준수
@@ -82,7 +83,7 @@
 
 ### P0 · 즉시 효과
 - [x] **에이전트 `Stop` 훅(1초 영수증 검사) 도입 ([`.agents/hooks.json`](../.agents/hooks.json))**: 코드 변경 시 최신 `npm run test:regression` 통과 영수증이 없으면 종료를 차단(`{"decision":"continue"}`)해 1단계 로컬 전체 회귀를 기계 자동화로 승격
-- [ ] **GitHub Branch Ruleset (`master`) 활성화**: 직접 `push` 금지, PR 필수, `Require review from Code Owners` 활성화, `Audit, Static Checks, Build & Vitest` · `Playwright E2E Regression` 필수 체크 등록
+- [ ] **GitHub Branch Ruleset (`master`) 활성화**: 직접 `push` 금지, PR 필수, `Require review from Code Owners` 활성화, `Audit, Static Checks, Build & Vitest` · `Playwright E2E Regression` 필수 체크 등록 *(※ 필수 체크 활성화 시에는 `ci.yml`의 `paths-ignore`를 잡 내부 경로 필터 패스스루 방식으로 전환해야 문서·이미지 전용 PR이 대기 상태로 막히지 않음)*
 - [ ] **에이전트용 GitHub 토큰 권한 분리**: `workflow` 스코프를 제외해 `.github/workflows/` 원격 푸시를 서버 단에서 차단
 
 ### P1 · 코드 품질 · 보안 가드레일 보강
