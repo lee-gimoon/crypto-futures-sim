@@ -8,20 +8,17 @@ import com.cryptofuturessim.domain.enums.SymbolCode;
 import com.cryptofuturessim.domain.repository.LedgerEntryRepository;
 import com.cryptofuturessim.domain.repository.UserRepository;
 import com.cryptofuturessim.domain.repository.UserSymbolPreferenceRepository;
-import com.cryptofuturessim.dto.AccountDtos;
 import com.cryptofuturessim.dto.AuthDtos;
+import com.cryptofuturessim.engine.AccountQueryService;
 import com.cryptofuturessim.engine.EngineMapper;
 import com.cryptofuturessim.error.ApiErrorCode;
 import com.cryptofuturessim.error.AppException;
-import com.cryptofuturessim.math.FuturesMath;
-import com.cryptofuturessim.math.MathTypes;
 import com.cryptofuturessim.math.TradingConstants;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
@@ -48,6 +45,7 @@ public class AuthController {
     private final PasswordService passwordService;
     private final JwtService jwtService;
     private final TransactionTemplate transactionTemplate;
+    private final AccountQueryService accountQueryService;
 
     public AuthController(
             UserRepository userRepository,
@@ -55,7 +53,8 @@ public class AuthController {
             LedgerEntryRepository ledgerEntryRepository,
             PasswordService passwordService,
             JwtService jwtService,
-            TransactionTemplate transactionTemplate
+            TransactionTemplate transactionTemplate,
+            AccountQueryService accountQueryService
     ) {
         this.userRepository = userRepository;
         this.preferenceRepository = preferenceRepository;
@@ -63,6 +62,7 @@ public class AuthController {
         this.passwordService = passwordService;
         this.jwtService = jwtService;
         this.transactionTemplate = transactionTemplate;
+        this.accountQueryService = accountQueryService;
     }
 
     @PostMapping("/register")
@@ -130,7 +130,7 @@ public class AuthController {
         ResponseCookie cookie = jwtService.buildAuthCookie(token, request.isSecure());
         AuthDtos.AuthResponse body = new AuthDtos.AuthResponse(
                 EngineMapper.toUserDto(createdUser),
-                buildAccountSummary(createdUser)
+                accountQueryService.buildUserSnapshot(createdUser.getId()).account()
         );
         return ResponseEntity.status(HttpStatus.CREATED)
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
@@ -151,7 +151,7 @@ public class AuthController {
         ResponseCookie cookie = jwtService.buildAuthCookie(token, request.isSecure());
         AuthDtos.AuthResponse body = new AuthDtos.AuthResponse(
                 EngineMapper.toUserDto(user),
-                buildAccountSummary(user)
+                accountQueryService.buildUserSnapshot(user.getId()).account()
         );
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
@@ -185,25 +185,7 @@ public class AuthController {
 
         return ResponseEntity.ok(new AuthDtos.AuthResponse(
                 EngineMapper.toUserDto(user),
-                buildAccountSummary(user)
+                accountQueryService.buildUserSnapshot(user.getId()).account()
         ));
-    }
-
-    /**
-     * Temporary empty-positions summary until Task 6 introduces AccountQueryService.
-     */
-    AccountDtos.AccountSummaryDto buildAccountSummary(UserEntity user) {
-        MathTypes.ComputedAccountResult computed = FuturesMath.calculateAccountMetrics(
-                new MathTypes.AccountMetricsInput(
-                        user.getWalletBalance(),
-                        user.getInitialBalance(),
-                        0.0,
-                        user.getResetCount(),
-                        List.of(),
-                        List.of(),
-                        Map.of()
-                )
-        );
-        return AccountDtos.AccountSummaryDto.from(computed.account());
     }
 }

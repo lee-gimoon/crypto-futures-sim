@@ -24,6 +24,7 @@ import com.cryptofuturessim.domain.repository.LedgerEntryRepository;
 import com.cryptofuturessim.domain.repository.UserRepository;
 import com.cryptofuturessim.domain.repository.UserSymbolPreferenceRepository;
 import com.cryptofuturessim.dto.AuthDtos;
+import com.cryptofuturessim.engine.AccountQueryService;
 import com.cryptofuturessim.error.ApiErrorCode;
 import com.cryptofuturessim.error.AppException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -420,6 +421,7 @@ class AuthSecurityIntegrationTest {
         LedgerEntryRepository mockLedgers = mock(LedgerEntryRepository.class);
         PasswordService mockPasswords = mock(PasswordService.class);
         TransactionTemplate mockTx = mock(TransactionTemplate.class);
+        AccountQueryService mockAccountQueryService = mock(AccountQueryService.class);
 
         when(mockUsers.findFirstByEmailOrNickname("race@test.com", "race_user")).thenReturn(Optional.empty());
         when(mockPasswords.hash("password123")).thenReturn("$2a$10$dummy");
@@ -427,7 +429,7 @@ class AuthSecurityIntegrationTest {
                 .thenThrow(new DataIntegrityViolationException("unique violation"));
 
         AuthController controller = new AuthController(
-                mockUsers, mockPrefs, mockLedgers, mockPasswords, jwtService, mockTx
+                mockUsers, mockPrefs, mockLedgers, mockPasswords, jwtService, mockTx, mockAccountQueryService
         );
         AuthDtos.RegisterRequest request = new AuthDtos.RegisterRequest(
                 "  RACE@TEST.COM  ", "password123", "  race_user  "
