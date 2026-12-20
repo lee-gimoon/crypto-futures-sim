@@ -6,6 +6,8 @@ import com.cryptofuturessim.domain.enums.OrderStatus;
 import com.cryptofuturessim.domain.enums.OrderType;
 import com.cryptofuturessim.domain.enums.SymbolCode;
 import com.cryptofuturessim.math.TradingConstants;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -64,6 +66,17 @@ public final class OrderDtos {
             @Positive(message = "손절가(SL)는 0보다 커야 합니다.")
             Double stopLossPrice
     ) {
+        @JsonIgnore
+        @AssertTrue(message = "주문 유형은 MARKET 또는 LIMIT이어야 합니다.")
+        public boolean isEntryOrderTypeValid() {
+            return type == null || type == OrderType.MARKET || type == OrderType.LIMIT;
+        }
+
+        @JsonIgnore
+        @AssertTrue(message = "지정가 주문에는 주문 가격(price)이 필수입니다.")
+        public boolean isLimitPriceValid() {
+            return type != OrderType.LIMIT || price != null;
+        }
     }
 
     public record CreateOrderResponse(

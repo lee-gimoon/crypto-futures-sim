@@ -6,7 +6,9 @@ import com.cryptofuturessim.domain.enums.PositionSide;
 import com.cryptofuturessim.domain.enums.SymbolCode;
 import com.cryptofuturessim.math.MathTypes;
 import com.cryptofuturessim.math.TradingConstants;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -126,6 +128,11 @@ public final class AccountDtos {
             Integer leverage,
             MarginMode marginMode
     ) {
+        @JsonIgnore
+        @AssertTrue(message = "변경할 레버리지 또는 마진 모드를 입력해 주세요.")
+        public boolean isAtLeastOneFieldPresent() {
+            return leverage != null || marginMode != null;
+        }
     }
 
     public record UpdatePreferenceResponse(

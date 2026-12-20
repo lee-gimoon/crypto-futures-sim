@@ -40,9 +40,14 @@ import com.cryptofuturessim.math.MathTypes;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
+import jakarta.validation.ValidatorFactory;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -526,5 +531,62 @@ class RepositorySchemaTest {
         funding.setFundingTime(createdAt);
         funding.setCreatedAt(createdAt);
         assertThat(EngineMapper.toFundingPaymentDto(funding).fundingTime()).isEqualTo(createdAt);
+    }
+
+    @Test
+    void validatesCreateOrderAndUpdatePreferenceRequestConstraintsAndOmitsHelperGettersFromJson() throws Exception {
+        try (ValidatorFactory factory = Validation.buildDefaultValidatorFactory()) {
+            Validator validator = factory.getValidator();
+
+            // CreateOrderRequest rejects non-entry order types
+            for (OrderType nonEntryType : List.of(OrderType.TAKE_PROFIT_MARKET, OrderType.STOP_MARKET)) {
+                OrderDtos.CreateOrderRequest req = new OrderDtos.CreateOrderRequest(
+                        SymbolCode.BTCUSDT, OrderSide.BUY, nonEntryType,
+                        MarginMode.ISOLATED, 10, 0.1, 95_000.0, false, null, null);
+                Set<ConstraintViolation<OrderDtos.CreateOrderRequest>> violations = validator.validate(req);
+                assertThat(violations)
+                        .extracting(ConstraintViolation::getMessage)
+                        .contains("주문 유형은 MARKET 또는 LIMIT이어야 합니다.");
+            }
+
+            // CreateOrderRequest requires price when type == LIMIT
+            OrderDtos.CreateOrderRequest limitMissingPrice = new OrderDtos.CreateOrderRequest(
+                    SymbolCode.BTCUSDT, OrderSide.BUY, OrderType.LIMIT,
+                    MarginMode.ISOLATED, 10, 0.1, null, false, null, null);
+            assertThat(validator.validate(limitMissingPrice))
+                    .extracting(ConstraintViolation::getMessage)
+                    .containsExactly("지정가 주문에는 주문 가격(price)이 필수입니다.");
+
+            // CreateOrderRequest allows MARKET without price and LIMIT with positive price
+            OrderDtos.CreateOrderRequest validMarket = new OrderDtos.CreateOrderRequest(
+                    SymbolCode.BTCUSDT, OrderSide.BUY, OrderType.MARKET,
+                    MarginMode.ISOLATED, 10, 0.1, null, false, null, null);
+            OrderDtos.CreateOrderRequest validLimit = new OrderDtos.CreateOrderRequest(
+                    SymbolCode.BTCUSDT, OrderSide.BUY, OrderType.LIMIT,
+                    MarginMode.ISOLATED, 10, 0.1, 95_000.0, false, null, null);
+            assertThat(validator.validate(validMarket)).isEmpty();
+            assertThat(validator.validate(validLimit)).isEmpty();
+
+            // UpdatePreferenceRequest requires leverage or marginMode
+            AccountDtos.UpdatePreferenceRequest emptyPref = new AccountDtos.UpdatePreferenceRequest(
+                    SymbolCode.BTCUSDT, null, null);
+            assertThat(validator.validate(emptyPref))
+                    .extracting(ConstraintViolation::getMessage)
+                    .containsExactly("변경할 레버리지 또는 마진 모드를 입력해 주세요.");
+
+            assertThat(validator.validate(new AccountDtos.UpdatePreferenceRequest(
+                    SymbolCode.BTCUSDT, 20, null))).isEmpty();
+            assertThat(validator.validate(new AccountDtos.UpdatePreferenceRequest(
+                    SymbolCode.BTCUSDT, null, MarginMode.CROSS))).isEmpty();
+
+            // @JsonIgnore prevents @AssertTrue helper getters from leaking into JSON
+            JsonNode orderReqJson = objectMapper.readTree(objectMapper.writeValueAsString(validLimit));
+            assertThat(orderReqJson.has("entryOrderTypeValid")).isFalse();
+            assertThat(orderReqJson.has("limitPriceValid")).isFalse();
+
+            JsonNode prefReqJson = objectMapper.readTree(objectMapper.writeValueAsString(
+                    new AccountDtos.UpdatePreferenceRequest(SymbolCode.BTCUSDT, 20, MarginMode.ISOLATED)));
+            assertThat(prefReqJson.has("atLeastOneFieldPresent")).isFalse();
+        }
     }
 }
