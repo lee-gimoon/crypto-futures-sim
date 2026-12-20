@@ -1,0 +1,403 @@
+package com.cryptofuturessim.engine;
+
+import com.cryptofuturessim.domain.enums.SymbolCode;
+import com.cryptofuturessim.domain.repository.PositionRepository;
+import com.cryptofuturessim.dto.AccountDtos;
+import com.cryptofuturessim.dto.MarketDtos.MarketTickerDto;
+import com.cryptofuturessim.market.MarketEvents;
+import com.cryptofuturessim.market.MarketEvents.MarketFundingEvent;
+import com.cryptofuturessim.market.MarketHub;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+/**
+ * Monitors 8-hour funding rollovers via {@link MarketHub} funding events and a 1-second
+ * {@link ScheduledExecutorService} slot check, with a bounded 200-entry dedup cache.
+ */
+@Service
+public class FundingMonitor {
+
+    private static final Logger log = LoggerFactory.getLogger(FundingMonitor.class);
+    private static final int MAX_SETTLED_SLOT_CACHE = 200;
+    private static final long LIVE_ROLLOVER_WINDOW_MS = 60_000L;
+    private static final long DEFAULT_CHECK_INTERVAL_MS = 1000L;
+
+    private final PositionRepository positionRepository;
+    private final MarketHub marketHub;
+    private final UserLock userLock;
+    private final FundingSettlementService fundingSettlementService;
+    private final long checkIntervalMs;
+
+    private volatile EngineNotifier notifier;
+
+    private final Object lifecycleLock = new Object();
+    private volatile boolean running = false;
+    private ScheduledExecutorService scheduler;
+    private ScheduledFuture<?> timerFuture;
+    private ExecutorService settlementExecutor;
+
+    private final Set<String> settledSlots = Collections.newSetFromMap(new LinkedHashMap<>());
+    private final Set<CompletableFuture<Void>> activeFutures = ConcurrentHashMap.newKeySet();
+    private final Map<SymbolCode, TrackedFundingSlot> lastKnownSlots = new ConcurrentHashMap<>();
+
+    private final Consumer<MarketFundingEvent> onFundingEvent;
+    private final Consumer<MarketTickerDto> onTicker;
+
+    @Autowired
+    public FundingMonitor(
+            PositionRepository positionRepository,
+            MarketHub marketHub,
+            UserLock userLock,
+            FundingSettlementService fundingSettlementService
+    ) {
+        this(positionRepository, marketHub, userLock, fundingSettlementService, DEFAULT_CHECK_INTERVAL_MS);
+    }
+
+    public FundingMonitor(
+            PositionRepository positionRepository,
+            MarketHub marketHub,
+            UserLock userLock,
+            FundingSettlementService fundingSettlementService,
+            long checkIntervalMs
+    ) {
+        this.positionRepository = positionRepository;
+        this.marketHub = marketHub;
+        this.userLock = userLock;
+        this.fundingSettlementService = fundingSettlementService;
+        this.checkIntervalMs = checkIntervalMs > 0L ? checkIntervalMs : DEFAULT_CHECK_INTERVAL_MS;
+        this.onFundingEvent = this::handleFundingEvent;
+        this.onTicker = this::handleTicker;
+    }
+
+    private void handleFundingEvent(MarketFundingEvent ev) {
+        if (!running || !marketHub.isLiquidationMonitoringActive()) {
+            return;
+        }
+        scheduleSlotSettlement(ev).exceptionally(err -> {
+            if (running) {
+                log.error("[FundingMonitor] Rollover settlement error", err);
+            }
+            return null;
+        });
+    }
+
+    private void handleTicker(MarketTickerDto ticker) {
+        if (!running) {
+            return;
+        }
+        lastKnownSlots.put(ticker.symbol(), new TrackedFundingSlot(
+                ticker.nextFundingTime(), ticker.fundingRate()
+        ));
+    }
+
+    private record TrackedFundingSlot(long nextFundingTime, double fundingRate) {
+    }
+
+    private record BatchSettlement(
+            List<AccountDtos.FundingPaymentDto> payments,
+            int liquidatedCount
+    ) {
+    }
+
+    public record SettleFundingNowOptions(
+            SymbolCode symbol,
+            Double fundingRate,
+            Double markPrice,
+            Long fundingTime
+    ) {
+        public static SettleFundingNowOptions defaults() {
+            return new SettleFundingNowOptions(null, null, null, null);
+        }
+    }
+
+    public record FundingBatchResult(
+            int settledCount,
+            int liquidatedCount,
+            Instant fundingTime,
+            List<AccountDtos.FundingPaymentDto> payments
+    ) {
+    }
+
+    public void setNotifier(EngineNotifier notifier) {
+        this.notifier = notifier;
+    }
+
+    @PostConstruct
+    public void start() {
+        synchronized (lifecycleLock) {
+            if (running) {
+                return;
+            }
+            running = true;
+            for (MarketTickerDto ticker : marketHub.getAllTickers()) {
+                lastKnownSlots.put(ticker.symbol(), new TrackedFundingSlot(
+                        ticker.nextFundingTime(), ticker.fundingRate()
+                ));
+            }
+            if (scheduler == null || scheduler.isShutdown()) {
+                scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "funding-monitor-timer");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            if (settlementExecutor == null || settlementExecutor.isShutdown()) {
+                settlementExecutor = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "funding-monitor-worker");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            timerFuture = scheduler.scheduleAtFixedRate(
+                    this::checkScheduledSlots,
+                    checkIntervalMs,
+                    checkIntervalMs,
+                    TimeUnit.MILLISECONDS
+            );
+        }
+        marketHub.onFunding(onFundingEvent);
+        marketHub.onTicker(onTicker);
+    }
+
+    @PreDestroy
+    public void stop() {
+        ScheduledFuture<?> futureToCancel;
+        ScheduledExecutorService schedulerToShutdown;
+        ExecutorService workerToShutdown;
+        synchronized (lifecycleLock) {
+            if (!running && scheduler == null && settlementExecutor == null) {
+                return;
+            }
+            running = false;
+            futureToCancel = timerFuture;
+            timerFuture = null;
+            schedulerToShutdown = scheduler;
+            workerToShutdown = settlementExecutor;
+        }
+        marketHub.offFunding(onFundingEvent);
+        marketHub.offTicker(onTicker);
+        if (futureToCancel != null) {
+            futureToCancel.cancel(false);
+        }
+        if (schedulerToShutdown != null) {
+            shutdownExecutor(schedulerToShutdown);
+        }
+        waitForPending();
+        if (workerToShutdown != null) {
+            shutdownExecutor(workerToShutdown);
+        }
+        synchronized (lifecycleLock) {
+            if (scheduler == schedulerToShutdown) {
+                scheduler = null;
+            }
+            if (settlementExecutor == workerToShutdown) {
+                settlementExecutor = null;
+            }
+        }
+    }
+
+    public void waitForPending() {
+        while (true) {
+            List<CompletableFuture<Void>> snapshot = new ArrayList<>(activeFutures);
+            if (snapshot.isEmpty()) {
+                return;
+            }
+            CompletableFuture.allOf(snapshot.toArray(new CompletableFuture[0]))
+                    .exceptionally(ignored -> null)
+                    .join();
+        }
+    }
+
+    private static void shutdownExecutor(ExecutorService exec) {
+        exec.shutdown();
+        try {
+            if (!exec.awaitTermination(5, TimeUnit.SECONDS)) {
+                exec.shutdownNow();
+            }
+        } catch (InterruptedException ex) {
+            exec.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private boolean rememberSettledSlot(String key) {
+        synchronized (settledSlots) {
+            if (settledSlots.contains(key)) {
+                return false;
+            }
+            settledSlots.add(key);
+            if (settledSlots.size() > MAX_SETTLED_SLOT_CACHE) {
+                Iterator<String> it = settledSlots.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            return true;
+        }
+    }
+
+    private void checkScheduledSlots() {
+        if (!running || !marketHub.isLiquidationMonitoringActive()) {
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+
+        for (SymbolCode symbol : SymbolCode.values()) {
+            TrackedFundingSlot slot = lastKnownSlots.get(symbol);
+            if (slot == null || slot.nextFundingTime() <= 0L) {
+                continue;
+            }
+
+            long delta = nowMs - slot.nextFundingTime();
+            if (delta >= 0L && delta <= LIVE_ROLLOVER_WINDOW_MS) {
+                double markPrice = marketHub.getMarkPrice(symbol);
+                MarketFundingEvent ev = new MarketFundingEvent(
+                        symbol, slot.nextFundingTime(), slot.fundingRate(), markPrice
+                );
+                lastKnownSlots.put(symbol, new TrackedFundingSlot(
+                        MarketEvents.getNextFundingTimeMs(nowMs), slot.fundingRate()
+                ));
+                scheduleSlotSettlement(ev).exceptionally(err -> {
+                    if (running) {
+                        log.error("[FundingMonitor] Scheduled settlement error", err);
+                    }
+                    return null;
+                });
+            } else if (delta > LIVE_ROLLOVER_WINDOW_MS) {
+                // Offline / paused window elapsed: advance without backfilling missed cycle
+                lastKnownSlots.put(symbol, new TrackedFundingSlot(
+                        MarketEvents.getNextFundingTimeMs(nowMs), slot.fundingRate()
+                ));
+            }
+        }
+    }
+
+    private CompletableFuture<Void> scheduleSlotSettlement(MarketFundingEvent ev) {
+        if (!running || !marketHub.isLiquidationMonitoringActive()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        String key = ev.symbol().name() + ":" + ev.fundingTime();
+        if (!rememberSettledSlot(key)) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        CompletableFuture<Void> future = new CompletableFuture<>();
+        synchronized (lifecycleLock) {
+            if (!running || settlementExecutor == null || settlementExecutor.isShutdown()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            activeFutures.add(future);
+            try {
+                settlementExecutor.execute(() -> {
+                    try {
+                        settleTargets(List.of(new FundingSettlementService.FundingSettlementTarget(
+                                ev.symbol(),
+                                Instant.ofEpochMilli(ev.fundingTime()),
+                                ev.fundingRate(),
+                                ev.markPrice()
+                        )));
+                        activeFutures.remove(future);
+                        future.complete(null);
+                    } catch (Throwable ex) {
+                        activeFutures.remove(future);
+                        future.completeExceptionally(ex);
+                    }
+                });
+            } catch (RejectedExecutionException ex) {
+                activeFutures.remove(future);
+                future.completeExceptionally(ex);
+            }
+        }
+        return future;
+    }
+
+    /**
+     * Deterministic manual/test trigger to settle funding immediately for all users
+     * with open positions in the specified symbol(s).
+     */
+    public FundingBatchResult settleFundingNow(SettleFundingNowOptions options) {
+        SettleFundingNowOptions resolved = options != null ? options : SettleFundingNowOptions.defaults();
+        long fundingTimeMs = resolved.fundingTime() != null ? resolved.fundingTime() : System.currentTimeMillis();
+        Instant fundingTime = Instant.ofEpochMilli(fundingTimeMs);
+        List<SymbolCode> targetSymbols = resolved.symbol() != null
+                ? List.of(resolved.symbol())
+                : List.of(SymbolCode.values());
+
+        List<FundingSettlementService.FundingSettlementTarget> targets = new ArrayList<>(targetSymbols.size());
+        for (SymbolCode symbol : targetSymbols) {
+            MarketTickerDto ticker = marketHub.getTicker(symbol);
+            targets.add(new FundingSettlementService.FundingSettlementTarget(
+                    symbol,
+                    fundingTime,
+                    resolved.fundingRate() != null ? resolved.fundingRate() : ticker.fundingRate(),
+                    resolved.markPrice() != null ? resolved.markPrice() : ticker.markPrice()
+            ));
+        }
+
+        BatchSettlement result = settleTargets(targets);
+        return new FundingBatchResult(
+                result.payments().size(),
+                result.liquidatedCount(),
+                fundingTime,
+                result.payments()
+        );
+    }
+
+    private BatchSettlement settleTargets(List<FundingSettlementService.FundingSettlementTarget> targets) {
+        if (targets.isEmpty()) {
+            return new BatchSettlement(List.of(), 0);
+        }
+
+        List<SymbolCode> targetSymbols = targets.stream()
+                .map(FundingSettlementService.FundingSettlementTarget::symbol)
+                .toList();
+        List<String> posUsers = positionRepository.findDistinctUserIdsBySymbolIn(targetSymbols);
+
+        List<AccountDtos.FundingPaymentDto> allPayments = new ArrayList<>();
+        int totalLiquidated = 0;
+
+        for (String userId : posUsers) {
+            FundingSettlementService.UserFundingSettlementResult outcome = userLock.withLock(
+                    userId,
+                    () -> fundingSettlementService.settleUserFunding(userId, targets)
+            );
+            if (outcome.mutated()) {
+                allPayments.addAll(outcome.payments());
+                totalLiquidated += outcome.liquidatedCount();
+                EngineNotifier currentNotifier = this.notifier;
+                if (currentNotifier != null) {
+                    if (outcome.snapshot() != null) {
+                        currentNotifier.notifyAccountUpdate(userId, outcome.snapshot());
+                    }
+                    for (EngineNotifier.UserEventPayload ev : outcome.events()) {
+                        currentNotifier.notifyUserEvent(userId, ev);
+                    }
+                }
+            }
+        }
+
+        return new BatchSettlement(allPayments, totalLiquidated);
+    }
+}
