@@ -13,3 +13,6 @@ coverage/
 .DS_Store
 Thumbs.db
 agentic-webdev-playbook.html
+services/server-spring/.gradle/
+services/server-spring/.env
+services/server-spring/data/

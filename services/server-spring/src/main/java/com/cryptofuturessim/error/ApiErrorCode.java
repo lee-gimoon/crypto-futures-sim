@@ -1,0 +1,17 @@
+package com.cryptofuturessim.error;
+
+public enum ApiErrorCode {
+    VALIDATION_ERROR,
+    UNAUTHORIZED,
+    CONFLICT,
+    NOT_FOUND,
+    MARKET_UNAVAILABLE,
+    INSUFFICIENT_MARGIN,
+    INVALID_ORDER,
+    INVALID_TPSL,
+    POSITION_EXISTS,
+    RATE_LIMITED,
+    COPILOT_UNAVAILABLE,
+    PRICE_DRIFT,
+    INTERNAL_ERROR
+}
