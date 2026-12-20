@@ -577,6 +577,69 @@ class MarketFeedTest {
     }
 
     @Test
+    void binanceFeedHandshakeTimeoutIgnoresLateOnOpenAndClosesSocketHandles() {
+        FakeBinanceTransport restHelper = new FakeBinanceTransport(62000.0);
+        AtomicBoolean marketWsClosed = new AtomicBoolean(false);
+        AtomicInteger publicConnectCount = new AtomicInteger(0);
+        AtomicReference<BinanceFeed.WsCallbacks> capturedMarketCallbacks = new AtomicReference<>();
+
+        BinanceFeed.BinanceTransport hangingTransport = new BinanceFeed.BinanceTransport() {
+            @Override
+            public String get(String url, long timeoutMs, AtomicBoolean cancelled) throws Exception {
+                return restHelper.get(url, timeoutMs, cancelled);
+            }
+
+            @Override
+            public BinanceFeed.WsHandle connectWebSocket(
+                    String url, long connectTimeoutMs, BinanceFeed.WsCallbacks callbacks
+            ) {
+                if (url.contains("/public/stream")) {
+                    publicConnectCount.incrementAndGet();
+                    return () -> {};
+                }
+                capturedMarketCallbacks.set(callbacks);
+                return () -> marketWsClosed.set(true);
+            }
+        };
+
+        BinanceFeed.Options opts = new BinanceFeed.Options(
+                "https://fapi.binance.com",
+                BinanceFeed.BINANCE_MARKET_WS_BASE,
+                BinanceFeed.BINANCE_PUBLIC_WS_BASE,
+                200L,
+                60L,
+                60_000L,
+                60_000L
+        );
+        BinanceFeed feed = new BinanceFeed(opts, hangingTransport, objectMapper);
+        List<MarketEvents.FeedStatusChangeEvent> statuses = new CopyOnWriteArrayList<>();
+        feed.onStatusChange(statuses::add);
+
+        try {
+            assertThatThrownBy(feed::start)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("timeout");
+
+            assertThat(marketWsClosed.get()).isTrue();
+            assertThat(feed.isConnected()).isFalse();
+            assertThat(publicConnectCount.get()).isZero();
+            assertThat(statuses)
+                    .noneMatch(MarketEvents.FeedStatusChangeEvent::connected);
+
+            // Simulate a late onOpen firing right after timeout teardown
+            assertThat(capturedMarketCallbacks.get()).isNotNull();
+            capturedMarketCallbacks.get().onOpen();
+
+            assertThat(feed.isConnected()).isFalse();
+            assertThat(publicConnectCount.get()).isZero();
+            assertThat(statuses)
+                    .noneMatch(MarketEvents.FeedStatusChangeEvent::connected);
+        } finally {
+            feed.stop();
+        }
+    }
+
+    @Test
     void marketHubStartStopStartDoesNotDuplicateListeners() {
         MarketHub hub = new MarketHub(
                 MarketMode.MOCK,

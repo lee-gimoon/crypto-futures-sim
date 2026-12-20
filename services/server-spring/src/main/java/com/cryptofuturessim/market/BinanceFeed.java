@@ -224,6 +224,7 @@ public class BinanceFeed implements MarketFeed {
         }
         String reason = ex.getMessage() != null ? ex.getMessage() : "Binance bootstrap failed";
         connected = false;
+        invalidateAndCloseSockets();
         if (!stopped) {
             emitStatusChange(false, reason);
             scheduleReconnect(epoch);
@@ -464,6 +465,13 @@ public class BinanceFeed implements MarketFeed {
                     }
                     return;
                 }
+                if (!settled.compareAndSet(false, true)) {
+                    return;
+                }
+                if (stopped || runEpoch.get() != epoch || activeWsId.get() != myId) {
+                    ready.completeExceptionally(new IllegalStateException("BinanceFeed stopped"));
+                    return;
+                }
                 reconnectAttempt.set(0);
                 boolean wasConnected = connected;
                 connected = true;
@@ -471,9 +479,7 @@ public class BinanceFeed implements MarketFeed {
                     emitStatusChange(true, null);
                 }
                 connectDepthWebSocket(epoch);
-                if (settled.compareAndSet(false, true)) {
-                    ready.complete(null);
-                }
+                ready.complete(null);
             }
 
             @Override
@@ -533,6 +539,9 @@ public class BinanceFeed implements MarketFeed {
             safeClose(wsHandleRef.getAndSet(null));
             throw new IllegalStateException("Binance WebSocket connection timeout", ex);
         } catch (InterruptedException ex) {
+            settled.set(true);
+            activeWsId.compareAndSet(myId, myId + 1L);
+            safeClose(wsHandleRef.getAndSet(null));
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Binance WebSocket connection interrupted", ex);
         } catch (java.util.concurrent.ExecutionException ex) {

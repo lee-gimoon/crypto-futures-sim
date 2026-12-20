@@ -36,8 +36,8 @@ public class MarketHub {
 
     private volatile FeedSource feedSource;
     private volatile MarketFeed activeFeed;
-    private BinanceFeed binanceFeed;
-    private MockMarketFeed mockFeed;
+    private final BinanceFeed binanceFeed;
+    private volatile MockMarketFeed mockFeed;
     private volatile boolean started = false;
     private final Set<MarketFeed> wiredFeeds = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean binanceStatusWired = false;
@@ -78,6 +78,7 @@ public class MarketHub {
         this.mode = mode;
         this.mockOptions = mockOptions != null ? mockOptions : MockMarketFeed.Options.defaults();
         if (this.mode == MarketMode.MOCK) {
+            this.binanceFeed = null;
             this.mockFeed = new MockMarketFeed(this.mockOptions);
             this.activeFeed = this.mockFeed;
             this.feedSource = FeedSource.SIMULATED_FALLBACK;
@@ -100,6 +101,7 @@ public class MarketHub {
         this.mode = mode;
         this.mockOptions = mockOptions != null ? mockOptions : MockMarketFeed.Options.defaults();
         if (this.mode == MarketMode.MOCK) {
+            this.binanceFeed = null;
             this.mockFeed = new MockMarketFeed(this.mockOptions);
             this.activeFeed = this.mockFeed;
             this.feedSource = FeedSource.SIMULATED_FALLBACK;
@@ -271,14 +273,27 @@ public class MarketHub {
         }
 
         boolean changed;
+        boolean disconnectedDuringSwitch = false;
         List<MarketTickerDto> tickersToEmit = null;
         synchronized (transitionLock) {
-            changed = feedSource != FeedSource.BINANCE_LIVE || activeFeed != binance;
-            activeFeed = binance;
-            feedSource = FeedSource.BINANCE_LIVE;
-            if (changed) {
-                tickersToEmit = binance.getAllTickers();
+            if (!started) {
+                return;
             }
+            if (!binance.isConnected() || !binance.isBootstrapped()) {
+                disconnectedDuringSwitch = true;
+                changed = false;
+            } else {
+                changed = feedSource != FeedSource.BINANCE_LIVE || activeFeed != binance;
+                activeFeed = binance;
+                feedSource = FeedSource.BINANCE_LIVE;
+                if (changed) {
+                    tickersToEmit = binance.getAllTickers();
+                }
+            }
+        }
+        if (disconnectedDuringSwitch) {
+            activateFallback("Binance disconnected during switch");
+            return;
         }
         if (changed) {
             emitStatusChange(FeedSource.BINANCE_LIVE, null);
