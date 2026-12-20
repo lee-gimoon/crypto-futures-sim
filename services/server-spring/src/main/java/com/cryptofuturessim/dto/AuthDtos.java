@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.Instant;
+import java.util.Locale;
 
 public final class AuthDtos {
 
@@ -36,6 +37,10 @@ public final class AuthDtos {
             )
             String nickname
     ) {
+        public RegisterRequest {
+            email = email != null ? email.trim().toLowerCase(Locale.ROOT) : null;
+            nickname = nickname != null ? nickname.trim() : null;
+        }
     }
 
     public record LoginRequest(
@@ -45,6 +50,9 @@ public final class AuthDtos {
             @NotBlank(message = "비밀번호를 입력해 주세요.")
             String password
     ) {
+        public LoginRequest {
+            email = email != null ? email.trim().toLowerCase(Locale.ROOT) : null;
+        }
     }
 
     public record AuthResponse(
