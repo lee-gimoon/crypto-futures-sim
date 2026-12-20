@@ -208,7 +208,7 @@ Fastify에서는 라우트별 `preHandler: [requireAuth]`를 거치므로 미인
 |---|---|---|
 | **백엔드 서버 / 포트** | `scripts/start-e2e-server.mjs` (`4001`) | [`scripts/start-spring-e2e-server.mjs`](../scripts/start-spring-e2e-server.mjs) (`4002`) |
 | **DB 초기화** | `apps/server/prisma/e2e.db*` 삭제 후 `prisma db push` | `services/server-spring/data/e2e*` 삭제 후 H2 파일 DB 재생성 |
-| **프론트엔드 서버 / 포트** | `apps/web` (`5174`) | `apps/web` (`5175`, 기본 `vite preview`, `E2E_USE_BUILD=false` 시 `dev`) |
+| **프론트엔드 서버 / 포트** | `apps/web` (`5174`) | `apps/web` (`5175`, 기본 `vite preview` — `pretest:e2e:spring`이 `shared`·`web`을 자동 빌드하며 `E2E_USE_BUILD=false` 시 `dev`) |
 | **테스트 스펙** | 코어 4종 + `copilot.spec.ts` (5개 스펙) | 코어 4종 (`auth`, `trading-flow`, `deterministic-events`, `portfolio-leaderboard`) — `testIgnore: ['**/copilot.spec.ts']` |
 | **산출물 분리** | `test-results/` · `playwright-report/` | `test-results/spring/` · `playwright-report/spring/` |
 
