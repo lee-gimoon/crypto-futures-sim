@@ -21,6 +21,7 @@ import org.springframework.core.env.StandardEnvironment;
 public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
 
     static final String PROPERTY_SOURCE_NAME = "cryptofuturessimDotenv";
+    private static final String CONFIGURATION_PROPERTIES_SOURCE_NAME = "configurationProperties";
 
     private static final Path SPRING_MODULE_RELATIVE = Path.of("services", "server-spring");
 
@@ -48,21 +49,35 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
         Path springDotenv = repoRoot.resolve(SPRING_MODULE_RELATIVE).resolve(".env");
         Path rootDotenv = repoRoot.resolve(".env");
 
+        postProcessEnvironment(environment, springDotenv, rootDotenv);
+    }
+
+    void postProcessEnvironment(
+            ConfigurableEnvironment environment,
+            Path springDotenv,
+            Path rootDotenv
+    ) {
         Map<String, Object> merged = loadMergedDotenv(springDotenv, rootDotenv);
         if (merged.isEmpty()) {
             return;
         }
 
-        if (hasHigherPriorityPortOverride(environment.getPropertySources())) {
+        MutablePropertySources sources = environment.getPropertySources();
+        String anchorSourceName = resolveAnchorSourceName(sources);
+        PortOverrides overrides = findPrecedingPortOverrides(sources, anchorSourceName);
+        if (overrides.hasAnyPortOverride()) {
             merged.remove("server.port");
+        }
+        if (overrides.hasServerPortOverride() && !overrides.hasSpringPortOverride()) {
+            merged.remove("SPRING_PORT");
+        }
+        if (merged.isEmpty()) {
+            return;
         }
 
         MapPropertySource propertySource = new MapPropertySource(PROPERTY_SOURCE_NAME, merged);
-        MutablePropertySources sources = environment.getPropertySources();
-        if (sources.contains(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)) {
-            sources.addAfter(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, propertySource);
-        } else if (sources.contains(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME)) {
-            sources.addAfter(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME, propertySource);
+        if (anchorSourceName != null) {
+            sources.addAfter(anchorSourceName, propertySource);
         } else {
             sources.addLast(propertySource);
         }
@@ -101,22 +116,47 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
         return cwd;
     }
 
-    private static boolean hasHigherPriorityPortOverride(MutablePropertySources sources) {
-        for (String sourceName : List.of(
-                StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME,
-                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME
-        )) {
-            PropertySource<?> source = sources.get(sourceName);
-            if (source == null) {
-                continue;
+    private static String resolveAnchorSourceName(MutablePropertySources sources) {
+        if (sources.contains(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)) {
+            return StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME;
+        }
+        if (sources.contains(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME)) {
+            return StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME;
+        }
+        return null;
+    }
+
+    private static PortOverrides findPrecedingPortOverrides(
+            MutablePropertySources sources,
+            String anchorSourceName
+    ) {
+        boolean hasServerPort = false;
+        boolean hasSpringPort = false;
+
+        for (PropertySource<?> source : sources) {
+            String name = source.getName();
+            if (!PROPERTY_SOURCE_NAME.equals(name)
+                    && !CONFIGURATION_PROPERTIES_SOURCE_NAME.equals(name)) {
+                if (source.containsProperty("server.port")
+                        || source.containsProperty("SERVER_PORT")) {
+                    hasServerPort = true;
+                }
+                if (source.containsProperty("SPRING_PORT")) {
+                    hasSpringPort = true;
+                }
             }
-            if (source.containsProperty("server.port")
-                    || source.containsProperty("SPRING_PORT")
-                    || source.containsProperty("SERVER_PORT")) {
-                return true;
+            if (anchorSourceName != null && anchorSourceName.equals(name)) {
+                break;
             }
         }
-        return false;
+
+        return new PortOverrides(hasServerPort, hasSpringPort);
+    }
+
+    private record PortOverrides(boolean hasServerPortOverride, boolean hasSpringPortOverride) {
+        boolean hasAnyPortOverride() {
+            return hasServerPortOverride || hasSpringPortOverride;
+        }
     }
 
     private static Map<String, String> parseDotenv(Path path) {

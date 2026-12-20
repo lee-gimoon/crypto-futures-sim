@@ -16,7 +16,7 @@ spring:
       add-mappings: false
 
 app:
-  port: ${SPRING_PORT:${SERVER_PORT:8080}}
+  port: ${server.port:${SPRING_PORT:${SERVER_PORT:8080}}}
   jwt-secret: ${JWT_SECRET:}
   market-mode: ${MARKET_MODE:auto}
   mock-auto-tick: ${MOCK_AUTO_TICK:true}

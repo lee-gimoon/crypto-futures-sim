@@ -20,8 +20,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.SimpleCommandLinePropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(properties = {
@@ -110,6 +116,148 @@ class ConfigValidationTest {
                 .containsEntry("SPRING_PORT", "8091")
                 .containsEntry("server.port", "8091")
                 .doesNotContainKeys("PORT", "SERVER_PORT", "DATABASE_URL", "SPRING_DATASOURCE_URL");
+    }
+
+    @Test
+    void postProcessEnvironmentRemovesDotenvSpringPortWhenOsServerPortIsSet(@TempDir Path tempRepo)
+            throws IOException {
+        Path springDotenv = writeSpringDotenv(tempRepo, """
+                SPRING_PORT=8091
+                JWT_SECRET=dotenv-secret-0123456789
+                """);
+        StandardEnvironment environment = cleanStandardEnvironment(Map.of("SERVER_PORT", "9090"));
+
+        new DotenvEnvironmentPostProcessor()
+                .postProcessEnvironment(environment, springDotenv, tempRepo.resolve(".env"));
+
+        PropertySource<?> dotenvSource = environment.getPropertySources()
+                .get(DotenvEnvironmentPostProcessor.PROPERTY_SOURCE_NAME);
+        assertThat(dotenvSource).isNotNull();
+        assertThat(dotenvSource.containsProperty("server.port")).isFalse();
+        assertThat(dotenvSource.containsProperty("SPRING_PORT")).isFalse();
+        assertThat(dotenvSource.getProperty("JWT_SECRET")).isEqualTo("dotenv-secret-0123456789");
+        assertThat(environment.resolvePlaceholders("${SPRING_PORT:${SERVER_PORT:8080}}"))
+                .isEqualTo("9090");
+        assertThat(environment.resolvePlaceholders("${server.port:${SPRING_PORT:${SERVER_PORT:8080}}}"))
+                .isEqualTo("9090");
+    }
+
+    @Test
+    void postProcessEnvironmentLetsCommandLineSpringPortOverrideDotenv(@TempDir Path tempRepo)
+            throws IOException {
+        Path springDotenv = writeSpringDotenv(tempRepo, """
+                SPRING_PORT=8091
+                JWT_SECRET=dotenv-secret-0123456789
+                """);
+        StandardEnvironment environment = cleanStandardEnvironment(Map.of());
+        environment.getPropertySources().addFirst(
+                new SimpleCommandLinePropertySource("commandLineArgs", "--SPRING_PORT=9092")
+        );
+
+        new DotenvEnvironmentPostProcessor()
+                .postProcessEnvironment(environment, springDotenv, tempRepo.resolve(".env"));
+
+        PropertySource<?> dotenvSource = environment.getPropertySources()
+                .get(DotenvEnvironmentPostProcessor.PROPERTY_SOURCE_NAME);
+        assertThat(dotenvSource).isNotNull();
+        assertThat(dotenvSource.containsProperty("server.port")).isFalse();
+        assertThat(environment.getProperty("SPRING_PORT")).isEqualTo("9092");
+        assertThat(environment.resolvePlaceholders("${SPRING_PORT:${SERVER_PORT:8080}}"))
+                .isEqualTo("9092");
+        assertThat(environment.resolvePlaceholders("${server.port:${SPRING_PORT:${SERVER_PORT:8080}}}"))
+                .isEqualTo("9092");
+    }
+
+    @Test
+    void postProcessEnvironmentLetsInlinedTestPropertiesOverrideDotenv(@TempDir Path tempRepo)
+            throws IOException {
+        Path springDotenv = writeSpringDotenv(tempRepo, """
+                SPRING_PORT=8091
+                JWT_SECRET=dotenv-secret-0123456789
+                """);
+
+        StandardEnvironment withSpringPort = cleanStandardEnvironment(Map.of());
+        withSpringPort.getPropertySources().addFirst(
+                new MapPropertySource("InlinedTestProperties", Map.of("SPRING_PORT", "9093"))
+        );
+        new DotenvEnvironmentPostProcessor()
+                .postProcessEnvironment(withSpringPort, springDotenv, tempRepo.resolve(".env"));
+        PropertySource<?> dotenvWithSpringPort = withSpringPort.getPropertySources()
+                .get(DotenvEnvironmentPostProcessor.PROPERTY_SOURCE_NAME);
+        assertThat(dotenvWithSpringPort).isNotNull();
+        assertThat(dotenvWithSpringPort.containsProperty("server.port")).isFalse();
+        assertThat(withSpringPort.getProperty("SPRING_PORT")).isEqualTo("9093");
+        assertThat(withSpringPort.resolvePlaceholders("${SPRING_PORT:${SERVER_PORT:8080}}"))
+                .isEqualTo("9093");
+
+        StandardEnvironment withServerPort = cleanStandardEnvironment(Map.of());
+        withServerPort.getPropertySources().addFirst(
+                new MapPropertySource("InlinedTestProperties", Map.of("server.port", "9094"))
+        );
+        new DotenvEnvironmentPostProcessor()
+                .postProcessEnvironment(withServerPort, springDotenv, tempRepo.resolve(".env"));
+        PropertySource<?> dotenvWithServerPort = withServerPort.getPropertySources()
+                .get(DotenvEnvironmentPostProcessor.PROPERTY_SOURCE_NAME);
+        assertThat(dotenvWithServerPort).isNotNull();
+        assertThat(dotenvWithServerPort.containsProperty("server.port")).isFalse();
+        assertThat(dotenvWithServerPort.containsProperty("SPRING_PORT")).isFalse();
+        assertThat(withServerPort.getProperty("server.port")).isEqualTo("9094");
+        assertThat(withServerPort.resolvePlaceholders("${server.port:${SPRING_PORT:${SERVER_PORT:8080}}}"))
+                .isEqualTo("9094");
+    }
+
+    @Test
+    void postProcessEnvironmentKeepsDotenvSpringPortDespiteApplicationYmlAndAttachedConfigSources(
+            @TempDir Path tempRepo
+    ) throws IOException {
+        Path springDotenv = writeSpringDotenv(tempRepo, """
+                SPRING_PORT=8091
+                JWT_SECRET=dotenv-secret-0123456789
+                """);
+        StandardEnvironment environment = cleanStandardEnvironment(Map.of());
+        environment.getPropertySources().addLast(new MapPropertySource(
+                "applicationYml",
+                Map.of(
+                        "server.port", "${SPRING_PORT:${SERVER_PORT:8080}}",
+                        "app.port", "${server.port:${SPRING_PORT:${SERVER_PORT:8080}}}"
+                )
+        ));
+        ConfigurationPropertySources.attach(environment);
+
+        new DotenvEnvironmentPostProcessor()
+                .postProcessEnvironment(environment, springDotenv, tempRepo.resolve(".env"));
+
+        PropertySource<?> dotenvSource = environment.getPropertySources()
+                .get(DotenvEnvironmentPostProcessor.PROPERTY_SOURCE_NAME);
+        assertThat(dotenvSource).isNotNull();
+        assertThat(dotenvSource.getProperty("SPRING_PORT")).isEqualTo("8091");
+        assertThat(dotenvSource.getProperty("server.port")).isEqualTo("8091");
+        assertThat(environment.getProperty("server.port")).isEqualTo("8091");
+        assertThat(environment.getProperty("app.port")).isEqualTo("8091");
+    }
+
+    private static Path writeSpringDotenv(Path tempRepo, String content) throws IOException {
+        Path springDir = tempRepo.resolve("services").resolve("server-spring");
+        Files.createDirectories(springDir);
+        Path springDotenv = springDir.resolve(".env");
+        Files.writeString(springDotenv, content, StandardCharsets.UTF_8);
+        return springDotenv;
+    }
+
+    private static StandardEnvironment cleanStandardEnvironment(Map<String, Object> osEnv) {
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().replace(
+                StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME,
+                new MapPropertySource(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME, Map.of())
+        );
+        environment.getPropertySources().replace(
+                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                new SystemEnvironmentPropertySource(
+                        StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                        osEnv
+                )
+        );
+        return environment;
     }
 
     @Test
