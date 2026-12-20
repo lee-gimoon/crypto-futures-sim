@@ -154,12 +154,17 @@ public class LiquidationMonitor {
             }
             running = false;
             toShutdown = executor;
+            if (toShutdown != null) {
+                toShutdown.shutdown();
+            }
         }
         marketHub.offTick(onTickHandler);
         waitForPending();
+        if (toShutdown != null) {
+            shutdownExecutor(toShutdown);
+        }
         synchronized (lifecycleLock) {
-            if (executor == toShutdown && executor != null) {
-                shutdownExecutor(executor);
+            if (executor == toShutdown) {
                 executor = null;
             }
         }
@@ -184,11 +189,14 @@ public class LiquidationMonitor {
 
         CompletableFuture<Void> future;
         synchronized (lifecycleLock) {
+            if (!running || executor == null || executor.isShutdown()) {
+                return CompletableFuture.completedFuture(null);
+            }
             if (!inFlightSymbols.add(symbol)) {
                 pendingRescan.add(symbol);
                 return CompletableFuture.completedFuture(null);
             }
-            ExecutorService exec = ensureExecutorLocked();
+            ExecutorService exec = executor;
             future = new CompletableFuture<>();
             activeFutures.add(future);
             try {

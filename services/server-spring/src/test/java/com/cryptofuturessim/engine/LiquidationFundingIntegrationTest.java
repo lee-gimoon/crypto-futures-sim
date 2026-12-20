@@ -36,6 +36,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -710,6 +716,66 @@ class LiquidationFundingIntegrationTest {
             }
         } finally {
             autoHub.stop();
+        }
+    }
+
+    @Test
+    void liquidationMonitorStopRacingWithScheduleTickCompletesWithoutDeadlock() throws Exception {
+        UserEntity user = createUser("race@test.com", "race_user", 10_000.0);
+        createOrder(user.getId(), SymbolCode.BTCUSDT, OrderSide.BUY,
+                OrderType.LIMIT, MarginMode.ISOLATED, 10, 50_000.0, null, 0.01, false, 50.0, null, null);
+
+        LiquidationMonitor raceMonitor = new LiquidationMonitor(
+                orderRepository, positionRepository, userRepository, tradeRepository,
+                ledgerEntryRepository, marketHub, userLock, accountQueryService, fillExecutor,
+                liquidationSettlementService, engineMapper, transactionManager
+        );
+        ExecutorService callers = Executors.newFixedThreadPool(4);
+        try {
+            long startAllNanos = System.nanoTime();
+            for (int round = 0; round < 15; round++) {
+                raceMonitor.start();
+                CountDownLatch gate = new CountDownLatch(1);
+                List<Future<List<CompletableFuture<Void>>>> callerResults = new ArrayList<>();
+                for (int t = 0; t < 4; t++) {
+                    callerResults.add(callers.submit(() -> {
+                        gate.await();
+                        List<CompletableFuture<Void>> futures = new ArrayList<>(5);
+                        for (int i = 0; i < 5; i++) {
+                            futures.add(raceMonitor.scheduleTick(SymbolCode.BTCUSDT));
+                        }
+                        return futures;
+                    }));
+                }
+
+                gate.countDown();
+                Thread.yield();
+                long stopStartNanos = System.nanoTime();
+                raceMonitor.stop();
+                long stopElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stopStartNanos);
+                assertThat(stopElapsedMs).isLessThan(2_000L);
+
+                for (Future<List<CompletableFuture<Void>>> callerFuture : callerResults) {
+                    List<CompletableFuture<Void>> tickFutures = callerFuture.get(2, TimeUnit.SECONDS);
+                    for (CompletableFuture<Void> tickFuture : tickFutures) {
+                        tickFuture.get(2, TimeUnit.SECONDS);
+                    }
+                }
+            }
+            long totalElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startAllNanos);
+            assertThat(totalElapsedMs).isLessThan(5_000L);
+
+            // Calling scheduleTick after stop() must cleanly no-op without recreating an executor or throwing
+            CompletableFuture<Void> afterStop = raceMonitor.scheduleTick(SymbolCode.BTCUSDT);
+            assertThat(afterStop.isDone()).isTrue();
+            assertThat(afterStop.isCompletedExceptionally()).isFalse();
+
+            // Restart still works cleanly
+            raceMonitor.start();
+            raceMonitor.processTick(SymbolCode.BTCUSDT);
+        } finally {
+            raceMonitor.stop();
+            callers.shutdownNow();
         }
     }
 }
