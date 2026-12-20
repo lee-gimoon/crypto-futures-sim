@@ -126,6 +126,7 @@ class LiquidationFundingIntegrationTest {
         marketHub.setPrice(SymbolCode.ETHUSDT, 3_200.0);
         marketHub.setPrice(SymbolCode.SOLUSDT, 180.0);
         marketHub.resetFundingRates(0.0);
+        liquidationMonitor.waitForPending();
 
         capturedSnapshots = Collections.synchronizedList(new ArrayList<>());
         capturedEvents = Collections.synchronizedList(new ArrayList<>());
@@ -150,6 +151,7 @@ class LiquidationFundingIntegrationTest {
         fundingMonitor.waitForPending();
         liquidationMonitor.setNotifier(null);
         fundingMonitor.setNotifier(null);
+        liquidationMonitor.start();
     }
 
     private UserEntity createUser(String email, String nickname, double walletBalance) {
@@ -230,6 +232,7 @@ class LiquidationFundingIntegrationTest {
 
     @Test
     void pass1IsolatedWithoutCrossProtectsOtherIsolatedMarginAndMarksOrdersLiquidated() {
+        liquidationMonitor.stop();
         UserEntity user = createUser("iso1@test.com", "iso1", 1_500.0);
         Instant t0 = Instant.parse("2026-06-01T00:00:00Z");
 
@@ -299,6 +302,7 @@ class LiquidationFundingIntegrationTest {
 
     @Test
     void pass1IsolatedWithCrossPositionDeductsFullLossWithoutClampingToOtherIsolated() {
+        liquidationMonitor.stop();
         UserEntity user = createUser("isocross@test.com", "isocross", 2_000.0);
         Instant t0 = Instant.parse("2026-06-01T00:00:00Z");
 
@@ -343,6 +347,7 @@ class LiquidationFundingIntegrationTest {
 
     @Test
     void pass2CrossClampDistributesOffsetProportionallySoSumOfTradesEqualsLedgerAmount() {
+        liquidationMonitor.stop();
         // wallet = 2500, isolatedUsed = 1000 -> cross wallet = 1500
         UserEntity user = createUser("crossclamp@test.com", "crossclamp", 2_500.0);
         Instant t0 = Instant.parse("2026-06-01T00:00:00Z");
