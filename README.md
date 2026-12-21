@@ -3,7 +3,8 @@
 ![Version](https://img.shields.io/badge/version-1.0.0-F0B90B?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-22%20%2F%2024%2B-339933?style=flat-square&logo=node.js&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-44%20files%20%C2%B7%20306%20cases-22C55E?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-44%20files%20%C2%B7%20312%20cases-22C55E?style=flat-square)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4%20%C2%B7%20Java%2021-6DB33F?style=flat-square&logo=springboot&logoColor=white)
 
 **Binance USDT-M Futures** 실시간 공개 시세(`BTCUSDT` · `ETHUSDT` · `SOLUSDT`)를 연동한 풀스택 모의 암호화폐 선물 거래소입니다.
 
@@ -33,17 +34,20 @@
 ## 주요 기능
 
 - **인증 & 가상 계좌**
-  - 이메일 · 비밀번호 · 닉네임 회원가입/로그인 (`scrypt` + 랜덤 솔트 해싱, `HttpOnly` JWT 쿠키)
+  - 이메일 · 비밀번호 · 닉네임 회원가입/로그인 (TS 서버 `scrypt` · Spring `BCrypt` 랜덤 솔트 해싱, `HttpOnly` JWT 쿠키)
+  - 무차별 대입 방지: 로그인 실패 이메일당 10회 · IP당 30회 / 15분, 회원가입 IP당 60회 / 15분 초과 시 `429 RATE_LIMITED`
   - 신규 가입 시 가상 시드 **`10,000.00 USDT`** 지급 및 원장(`INITIAL_SEED`) 자동 기록
   - 원클릭 **계좌 리셋** (오픈 포지션 · 미체결 주문 정리 후 `10,000.00 USDT` 초기화)
 - **실시간 시세 연동 (Binance USDT-M Futures)**
   - 지원 심볼: `BTCUSDT`, `ETHUSDT`, `SOLUSDT`
   - 마크가(`@markPrice@1s`), 24시간 티커(`@miniTicker`), 실시간 체결(`@aggTrade`), 6개 타임프레임 캔들(`1m`/`5m`/`15m`/`1h`/`4h`/`1d`), 20호가(`@depth20@100ms`) 실시간 스트리밍
   - `MARKET_MODE=auto` 기본 지원: Binance 연결 불가 시 시뮬레이션 피드(`mock`)로 자동 폴백
+  - 폴백 중에는 실제 시세가 아니므로 강제청산 감시를 멈추고 **포지션 축소·청산만 허용**(신규 진입·반전·격리 마진 인출은 `503 MARKET_UNAVAILABLE`)
 - **선물 트레이딩 엔진**
   - **격리(Isolated)** / **교차(Cross)** 마진, 단방향(One-Way) 포지션, **`1x ~ 100x`** 심볼별 레버리지
   - **시장가(Market)** · **지정가(Limit)** · **익절(TP)** · **손절(SL)** · **`reduceOnly`** 주문
   - 수수료: **Maker `0.02%`**, **Taker `0.05%`**
+  - 추가 진입 시 평균 진입가는 틱 반올림 없이 소수 8자리까지 보존, 부분 청산 시 남은 수량을 넘는 TP/SL · `reduceOnly` 지정가 주문 수량 자동 축소, 미체결 주문이 있으면 마진 모드 변경 차단(`409`)
   - 실시간 마크가/체결가 기반 지정가 자동 체결, OCO TP/SL 트리거, 격리/교차 자동 강제청산
   - 유저별 비동기 직렬화 락(`UserLock`) + Prisma `$transaction` 기반 동시성 안전 처리
 - **프로 트레이딩 UI & 분석**
@@ -65,8 +69,9 @@
 | Monorepo | TypeScript (`strict`), npm Workspaces (Node.js 22/24+) |
 | Shared (`packages/shared`) | REST/WebSocket/Copilot DTO, Zod 스키마, 심볼 상수, 선물 계산 · 기술지표 순수 함수 |
 | Backend (`apps/server`) | Fastify 5, `@fastify/websocket`, `@fastify/jwt`, `@fastify/cookie`, `@google/genai`, Prisma 6, SQLite |
+| Backend (`services/server-spring`) | Spring Boot 3.4.5, Java 21, Spring Web · WebSocket · Data JPA, Gradle Wrapper, H2(테스트) — TS 서버와 동일 API 계약의 코어 백엔드 (AI 코파일럿 제외) |
 | Frontend (`apps/web`) | React 19, Vite 7, Tailwind CSS v4, Zustand, TradingView Lightweight Charts |
-| Testing | Vitest (단위 · 엔진/API 통합 · 스토어), Playwright Chromium (E2E) |
+| Testing | Vitest (단위 · 엔진/API 통합 · 스토어), Playwright Chromium (E2E), JUnit 5 (Spring) |
 
 ---
 
@@ -79,11 +84,16 @@ crypto-futures-sim/
 ├── apps/
 │   ├── server/                 # Fastify API/WS/SSE 서버, Binance 피드, 체결·청산 엔진, AI 코파일럿, Prisma SQLite
 │   └── web/                    # React 트레이딩 터미널, 차트, AI 코파일럿 드로어, 포트폴리오, 리더보드
+├── services/
+│   └── server-spring/          # Spring Boot 3.4 (Java 21) 코어 백엔드 — TS 서버와 동일 REST/WS 계약, 포트 8080
 ├── e2e/                        # Playwright 브라우저 E2E 회귀 테스트
+├── scripts/                    # 가드레일 감사 · 회귀 실행 · E2E 서버 기동 스크립트
+├── docs/                       # 코파일럿 설계서 · 하네스 · TS vs Spring 비교 · 스크린샷
 ├── .agents/skills/             # AI 에이전트 작업 런북 스킬 (E2E 회귀 등)
 ├── SPEC.md                     # 상세 기술 설계서 (SSOT)
 ├── GEMINI.md                   # 프로젝트 아키텍처 및 개발 규칙
-└── playwright.config.ts        # E2E 테스트 설정 (MARKET_MODE=mock, e2e.db)
+├── playwright.config.ts        # E2E 테스트 설정 (MARKET_MODE=mock, e2e.db)
+└── playwright.spring.config.ts # Spring 백엔드 대상 E2E 설정 (격리 포트 4002/5175)
 ```
 
 ---
@@ -93,6 +103,7 @@ crypto-futures-sim/
 ### 1. 사전 준비
 - **Node.js** `22.x` 이상 (`v24.x` 권장)
 - **npm** `10.x` 이상
+- **JDK** `21` *(선택: Spring 백엔드 명령 `dev:spring` · `build:spring` · `test:spring` · `test:e2e:spring`을 쓸 때만 필요, `JAVA_HOME` 설정)*
 
 ### 2. 의존성 설치 & 환경 변수 설정
 ```bash
@@ -164,7 +175,7 @@ GEMINI_API_KEY="여기에_복사한_키" npm run dev
 | `DATABASE_URL` | `file:./dev.db` | Prisma SQLite DB 경로 (`apps/server/prisma/schema.prisma` 기준, 루트 `.env` · `apps/server/.env` 지원) |
 | `JWT_SECRET` | *(필수 설정, 기본값 없음)* | JWT 서명 비밀키 (최소 16자 이상, 32자 이상 랜덤 권장; 미설정·플레이스홀더 시 모든 환경에서 시작 거부) |
 | `MARKET_MODE` | `auto` | 시세 모드: `auto`(실시간 우선 + 자동 폴백), `live`(Binance 강제), `mock`(시뮬레이션) |
-| `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin |
+| `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin. `/ws` WebSocket 연결도 이 Origin · 같은 호스트 · Origin 헤더 없는 요청만 허용 (비프로덕션에서는 `localhost` 루프백 추가 허용) — 배포 시 실제 서비스 도메인으로 설정 |
 | `COPILOT_MODE` | `auto` | AI 코파일럿 모드: `auto`(`MARKET_MODE=mock` 또는 키 미설정 시 Mock 폴백), `live`(Gemini API 필수), `mock`(결정적 Mock) |
 | `GEMINI_API_KEY` | `""` *(선택)* | Google AI Studio 발급 Gemini API 키 (서버 환경 변수 · `.env` 전용, 클라이언트 비노출) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini 2-스텝 파이프라인 모델명 |
@@ -197,7 +208,7 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 # Spring Boot 3.4 (Java 21) 코어 백엔드 (Phase 1, 포트 8080 · TS와 병행 실행)
 npm run dev:spring              # Spring Boot(8080, MARKET_MODE=auto) + Web(5173) 병행 개발 서버
 npm run build:spring            # Gradle Wrapper bootJar 빌드 (services/server-spring/dist/libs/*.jar)
-npm run test:spring             # JUnit 5 단위 · 통합 테스트 실행
+npm run test:spring             # JUnit 5 단위 · 통합 테스트 실행 (11개 파일 · 120개 케이스, 인메모리 H2)
 npm run test:e2e:spring         # Playwright 코어 E2E 4종 교차 검증 (격리 포트 4002/5175, MARKET_MODE=mock)
 ```
 
@@ -219,7 +230,7 @@ npm run test:e2e:spring         # Playwright 코어 E2E 4종 교차 검증 (격�
 - [docs/TS_VS_SPRING_COMPARISON.md](./docs/TS_VS_SPRING_COMPARISON.md) — TypeScript(Fastify) vs Spring Boot(Java 21) 코어 백엔드 1:1 비교 및 전환 가이드
 - [docs/PROMPT_GUIDE.md](./docs/PROMPT_GUIDE.md) — 상황별 실전 프롬프트 가이드 (`SPEC.md` vs `COPILOT_SPEC.md` 구분 · 기능 추가 · 실데이터 검수 · `ship-pr`)
 - [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
-- [TESTING.md](./TESTING.md) — 전체 테스트 목록(44개 파일 · 306개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(44개 파일 · 312개 케이스 + Spring JUnit 120개) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북
