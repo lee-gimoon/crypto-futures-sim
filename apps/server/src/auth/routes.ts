@@ -19,11 +19,31 @@ import {
   requireAuth,
   setAuthCookie,
 } from './jwt.js';
-import { hashPassword, verifyPassword } from './password.js';
+import {
+  createAuthAttemptLimiters,
+  type AuthAttemptLimiters,
+} from './attempt-limiter.js';
+import {
+  hashPasswordAsync,
+  verifyAgainstDummyHash,
+  verifyPasswordAsync,
+} from './password.js';
 
 export interface AuthRoutesDeps {
   prisma: PrismaClient;
   tradingEngine: TradingEngine;
+  /** Overridable for tests; defaults to fresh per-app in-memory limiters. */
+  attemptLimiters?: AuthAttemptLimiters;
+}
+
+function throwRateLimited(retryAfterMs: number, action: string): never {
+  const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
+  throw new AppError(
+    429,
+    'RATE_LIMITED',
+    `${action} 시도가 너무 많습니다. ${minutes}분 후 다시 시도해 주세요.`,
+    { retryAfterSec: Math.ceil(retryAfterMs / 1000) },
+  );
 }
 
 export function registerAuthRoutes(
@@ -31,9 +51,15 @@ export function registerAuthRoutes(
   deps: AuthRoutesDeps,
 ): void {
   const { prisma, tradingEngine } = deps;
+  const limiters = deps.attemptLimiters ?? createAuthAttemptLimiters();
 
   app.post('/api/auth/register', async (request, reply) => {
     const input = registerSchema.parse(request.body);
+
+    const ipKey = request.ip;
+    const registerRetry = limiters.registrationsByIp.retryAfterMs(ipKey);
+    if (registerRetry > 0) throwRateLimited(registerRetry, '회원가입');
+    limiters.registrationsByIp.record(ipKey);
 
     const existing = await prisma.user.findFirst({
       where: {
@@ -49,7 +75,7 @@ export function registerAuthRoutes(
       throw new AppError(409, 'CONFLICT', '이미 사용 중인 닉네임입니다.');
     }
 
-    const passwordHash = hashPassword(input.password);
+    const passwordHash = await hashPasswordAsync(input.password);
 
     let createdUser;
     try {
@@ -117,16 +143,35 @@ export function registerAuthRoutes(
   app.post('/api/auth/login', async (request, reply) => {
     const input = loginSchema.parse(request.body);
 
+    const ipKey = request.ip;
+    const emailKey = input.email;
+    const loginRetry = Math.max(
+      limiters.loginFailuresByIp.retryAfterMs(ipKey),
+      limiters.loginFailuresByEmail.retryAfterMs(emailKey),
+    );
+    if (loginRetry > 0) throwRateLimited(loginRetry, '로그인');
+
     const user = await prisma.user.findUnique({
       where: { email: input.email },
     });
-    if (!user || !verifyPassword(input.password, user.passwordHash)) {
+    let passwordOk = false;
+    if (user) {
+      passwordOk = await verifyPasswordAsync(input.password, user.passwordHash);
+    } else {
+      // Same scrypt cost as a real check so response time does not reveal accounts.
+      await verifyAgainstDummyHash(input.password);
+    }
+    if (!user || !passwordOk) {
+      limiters.loginFailuresByIp.record(ipKey);
+      limiters.loginFailuresByEmail.record(emailKey);
       throw new AppError(
         401,
         'UNAUTHORIZED',
         '이메일 또는 비밀번호가 올바르지 않습니다.',
       );
     }
+
+    limiters.loginFailuresByEmail.clear(emailKey);
 
     const token = app.jwt.sign(
       { userId: user.id },

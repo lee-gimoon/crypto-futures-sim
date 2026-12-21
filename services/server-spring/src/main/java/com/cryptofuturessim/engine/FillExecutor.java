@@ -341,16 +341,20 @@ public class FillExecutor {
         existingPos.setIsolatedMargin(newIsoMargin);
         PositionEntity position = positionRepository.saveAndFlush(existingPos);
 
-        List<OrderEntity> openTpSl = orderRepository
+        // TP/SL orders follow the remaining position quantity, and (Binance-style
+        // reduceOnly auto-adjust) resting reduceOnly LIMIT orders are shrunk so they
+        // can never close more than the remaining position.
+        List<OrderEntity> toResize = orderRepository
                 .findByUserIdAndSymbolAndStatus(params.userId(), params.symbol(), OrderStatus.OPEN)
                 .stream()
-                .filter(FillExecutor::isTpSlOrder)
+                .filter(ord -> isTpSlOrder(ord)
+                        || (ord.getType() == OrderType.LIMIT && ord.isReduceOnly() && ord.getQuantity() > newQty))
                 .toList();
-        if (!openTpSl.isEmpty()) {
-            for (OrderEntity ord : openTpSl) {
+        if (!toResize.isEmpty()) {
+            for (OrderEntity ord : toResize) {
                 ord.setQuantity(newQty);
             }
-            orderRepository.saveAllAndFlush(openTpSl);
+            orderRepository.saveAllAndFlush(toResize);
         }
 
         TradeEntity trade = saveTrade(params.userId(), params.orderId(), params.symbol(), params.side(),

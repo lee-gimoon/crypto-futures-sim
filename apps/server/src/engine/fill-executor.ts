@@ -373,6 +373,20 @@ export async function executeFillTx(
       data: { quantity: newQty },
     });
 
+    // Binance-style reduceOnly auto-adjust: a resting reduceOnly LIMIT can never
+    // close more than the remaining position, so shrink any that now exceed it.
+    await tx.order.updateMany({
+      where: {
+        userId,
+        symbol,
+        status: 'OPEN',
+        type: 'LIMIT',
+        reduceOnly: true,
+        quantity: { gt: newQty },
+      },
+      data: { quantity: newQty },
+    });
+
     const trade = await tx.trade.create({
       data: {
         userId,

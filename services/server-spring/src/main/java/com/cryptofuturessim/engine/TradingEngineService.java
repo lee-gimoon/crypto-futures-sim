@@ -55,6 +55,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class TradingEngineService {
 
     private static final double EPSILON = 1e-9;
+    private static final String FALLBACK_ENTRY_BLOCKED_MESSAGE =
+            "시뮬레이션 폴백 시세에서는 신규·추가 진입과 포지션 반전을 할 수 없습니다. 보유 포지션 축소·청산만 가능합니다.";
+    private static final String FALLBACK_PAST_LIQUIDATION_MESSAGE =
+            "시뮬레이션 폴백 시세 기준으로 강제청산 조건을 넘은 포지션은 실시간 시세가 복구된 뒤 정산됩니다.";
+    private static final String FALLBACK_MARGIN_REMOVE_MESSAGE =
+            "시뮬레이션 폴백 시세에서는 격리 증거금을 제거할 수 없습니다.";
 
     private final UserRepository userRepository;
     private final PositionRepository positionRepository;
@@ -217,6 +223,18 @@ public class TradingEngineService {
                                 409,
                                 ApiErrorCode.POSITION_EXISTS,
                                 "보유 중인 포지션이 있을 때는 마진 모드를 변경할 수 없습니다."
+                        );
+                    }
+
+                    // Binance blocks margin-mode changes while open orders exist: resting
+                    // orders keep their original mode and would open a mismatched position.
+                    if (input.marginMode() != null
+                            && input.marginMode() != currentMode
+                            && !openOrders.isEmpty()) {
+                        throw new AppException(
+                                409,
+                                ApiErrorCode.CONFLICT,
+                                "미체결 주문이 있을 때는 마진 모드를 변경할 수 없습니다. 주문을 먼저 취소해 주세요."
                         );
                     }
 
@@ -518,6 +536,20 @@ public class TradingEngineService {
                 validateOrderPositionGuards(existingPos, intendedSide, input, reduceOnly, tp, sl, spec,
                         isMarketable, markPrice);
 
+                // SIMULATED_FALLBACK: liquidation, limit fills and TP/SL are paused, so only
+                // risk-reducing orders are accepted (no new exposure on simulated prices).
+                if (!marketHub.isLiquidationMonitoringActive()) {
+                    boolean reducesExisting = existingPos != null
+                            && existingPos.getSide() != intendedSide
+                            && input.quantity() <= existingPos.getQuantity() + EPSILON;
+                    if (!reduceOnly && !reducesExisting) {
+                        throw new AppException(503, ApiErrorCode.MARKET_UNAVAILABLE, FALLBACK_ENTRY_BLOCKED_MESSAGE);
+                    }
+                    if (isMarketable && existingPos != null) {
+                        assertClosableDuringFallback(snapshot, existingPos, input.symbol());
+                    }
+                }
+
                 int effectiveLeverage = (existingPos != null && existingPos.getSide() == intendedSide)
                         ? existingPos.getLeverage()
                         : input.leverage();
@@ -542,6 +574,26 @@ public class TradingEngineService {
             throw outcome.error();
         }
         return outcome.response();
+    }
+
+    /**
+     * While trading runs on SIMULATED_FALLBACK prices, liquidation is paused, so a manual
+     * close of a position already past its liquidation condition would realize a loss larger
+     * than its margin (negative wallet). Such positions are left for the liquidation engine
+     * once live prices return.
+     */
+    private void assertClosableDuringFallback(UserSnapshotResult snapshot, PositionEntity pos, SymbolCode symbol) {
+        if (marketHub.isLiquidationMonitoringActive()) {
+            return;
+        }
+        double markPrice = marketHub.getMarkPrice(symbol);
+        boolean pastLiquidation = pos.getMarginMode() == MarginMode.ISOLATED
+                ? FuturesMath.isIsolatedLiquidated(symbol, pos.getSide(), pos.getEntryPrice(), markPrice,
+                        pos.getQuantity(), pos.getIsolatedMargin())
+                : snapshot.isCrossLiquidated();
+        if (pastLiquidation) {
+            throw new AppException(503, ApiErrorCode.MARKET_UNAVAILABLE, FALLBACK_PAST_LIQUIDATION_MESSAGE);
+        }
     }
 
     private void validateOrderPositionGuards(
@@ -882,6 +934,10 @@ public class TradingEngineService {
                     );
                 }
 
+                if (!marketHub.isLiquidationMonitoringActive()) {
+                    assertClosableDuringFallback(accountQueryService.buildUserSnapshot(userId), pos, symbol);
+                }
+
                 double fillPrice = FuturesMath.roundPrice(symbol, marketHub.getMarkPrice(symbol));
                 OrderSide closeSide = pos.getSide() == PositionSide.LONG ? OrderSide.SELL : OrderSide.BUY;
                 PositionSide originalSide = pos.getSide();
@@ -1109,6 +1165,10 @@ public class TradingEngineService {
                         }
                         nextIsoMargin = FuturesMath.roundUsdt(pos.getIsolatedMargin() + amount);
                     } else {
+                        if (!marketHub.isLiquidationMonitoringActive()) {
+                            throw new AppException(503, ApiErrorCode.MARKET_UNAVAILABLE,
+                                    FALLBACK_MARGIN_REMOVE_MESSAGE);
+                        }
                         double markPrice = marketHub.getMarkPrice(symbol);
                         double maxRemovable = FuturesMath.calculateMaxRemovableIsolatedMargin(
                                 new MathTypes.MaxRemovableIsolatedMarginInput(

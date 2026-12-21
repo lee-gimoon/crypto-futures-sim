@@ -18,4 +18,19 @@ public class PasswordService {
         }
         return encoder.matches(raw, encoded);
     }
+
+    private volatile String dummyHash;
+
+    /**
+     * Runs the same bcrypt work as a real verification so a login for an unknown email
+     * takes as long as a wrong password (no account enumeration by timing).
+     */
+    public void matchDummy(String raw) {
+        String hash = dummyHash;
+        if (hash == null) {
+            hash = encoder.encode(java.util.UUID.randomUUID().toString());
+            dummyHash = hash;
+        }
+        encoder.matches(raw == null ? "" : raw, hash);
+    }
 }

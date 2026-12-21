@@ -311,6 +311,8 @@ public final class FuturesMath {
         return crossEquity <= totalCrossMM || crossEquity <= 0.0;
     }
 
+    public static final int ENTRY_PRICE_DECIMALS = 8;
+
     public static double calculateMergedEntryPrice(
             double oldQty, double oldEntryPrice, double addQty, double addPrice, SymbolCode symbol
     ) {
@@ -319,7 +321,9 @@ public final class FuturesMath {
             return 0.0;
         }
         double weighted = (oldQty * oldEntryPrice + addQty * addPrice) / totalQty;
-        return roundPrice(symbol, weighted);
+        // Like Binance, the averaged entry price is not snapped to the tick size
+        // (symbol kept for signature parity); 8 decimals only trims IEEE-754 noise.
+        return roundToDecimals(weighted, ENTRY_PRICE_DECIMALS);
     }
 
     public static TpSlTrigger isTpSlTriggered(

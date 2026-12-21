@@ -382,6 +382,9 @@ class FuturesMathTest {
         void computesWeightedAverageEntryPriceWhenAddingToPosition() {
             assertThat(FuturesMath.calculateMergedEntryPrice(
                     0.1, 90_000.0, 0.3, 94_000.0, SymbolCode.BTCUSDT)).isEqualTo(93_000.0);
+            // Like Binance, the average is not snapped to the 0.1 tick (8-decimal precision kept)
+            assertThat(FuturesMath.calculateMergedEntryPrice(
+                    0.001, 95_000.0, 0.002, 95_000.2, SymbolCode.BTCUSDT)).isEqualTo(95_000.13333333);
         }
 
         @Test

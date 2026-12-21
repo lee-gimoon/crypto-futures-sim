@@ -19,7 +19,9 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -46,6 +48,7 @@ public class AuthController {
     private final JwtService jwtService;
     private final TransactionTemplate transactionTemplate;
     private final AccountQueryService accountQueryService;
+    private final AuthAttemptLimiter attemptLimiter;
 
     public AuthController(
             UserRepository userRepository,
@@ -56,6 +59,22 @@ public class AuthController {
             TransactionTemplate transactionTemplate,
             AccountQueryService accountQueryService
     ) {
+        this(userRepository, preferenceRepository, ledgerEntryRepository, passwordService, jwtService,
+                transactionTemplate, accountQueryService, new AuthAttemptLimiter());
+    }
+
+    @Autowired
+    public AuthController(
+            UserRepository userRepository,
+            UserSymbolPreferenceRepository preferenceRepository,
+            LedgerEntryRepository ledgerEntryRepository,
+            PasswordService passwordService,
+            JwtService jwtService,
+            TransactionTemplate transactionTemplate,
+            AccountQueryService accountQueryService,
+            AuthAttemptLimiter attemptLimiter
+    ) {
+        this.attemptLimiter = attemptLimiter;
         this.userRepository = userRepository;
         this.preferenceRepository = preferenceRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
@@ -70,6 +89,14 @@ public class AuthController {
             @Valid @RequestBody AuthDtos.RegisterRequest input,
             HttpServletRequest request
     ) {
+        String ipKey = request.getRemoteAddr();
+        long now = System.currentTimeMillis();
+        long registerRetry = attemptLimiter.registrationsByIp().retryAfterMs(ipKey, now);
+        if (registerRetry > 0) {
+            throw rateLimited(registerRetry, "회원가입");
+        }
+        attemptLimiter.registrationsByIp().record(ipKey, now);
+
         Optional<UserEntity> existing = userRepository.findFirstByEmailOrNickname(input.email(), input.nickname());
         if (existing.isPresent()) {
             if (input.email().equals(existing.get().getEmail())) {
@@ -142,10 +169,31 @@ public class AuthController {
             @Valid @RequestBody AuthDtos.LoginRequest input,
             HttpServletRequest request
     ) {
+        String ipKey = request.getRemoteAddr();
+        String emailKey = input.email();
+        long now = System.currentTimeMillis();
+        long loginRetry = Math.max(
+                attemptLimiter.loginFailuresByIp().retryAfterMs(ipKey, now),
+                attemptLimiter.loginFailuresByEmail().retryAfterMs(emailKey, now));
+        if (loginRetry > 0) {
+            throw rateLimited(loginRetry, "로그인");
+        }
+
         UserEntity user = userRepository.findByEmail(input.email()).orElse(null);
-        if (user == null || !passwordService.matches(input.password(), user.getPasswordHash())) {
+        boolean passwordOk;
+        if (user != null) {
+            passwordOk = passwordService.matches(input.password(), user.getPasswordHash());
+        } else {
+            // Same bcrypt cost as a real check so response time does not reveal accounts.
+            passwordService.matchDummy(input.password());
+            passwordOk = false;
+        }
+        if (!passwordOk) {
+            attemptLimiter.loginFailuresByIp().record(ipKey, now);
+            attemptLimiter.loginFailuresByEmail().record(emailKey, now);
             throw new AppException(401, ApiErrorCode.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다.");
         }
+        attemptLimiter.loginFailuresByEmail().clear(emailKey);
 
         String token = jwtService.sign(user.getId());
         ResponseCookie cookie = jwtService.buildAuthCookie(token, request.isSecure());
@@ -156,6 +204,16 @@ public class AuthController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
                 .body(body);
+    }
+
+    private static AppException rateLimited(long retryAfterMs, String action) {
+        long minutes = Math.max(1L, (retryAfterMs + 59_999L) / 60_000L);
+        return new AppException(
+                429,
+                ApiErrorCode.RATE_LIMITED,
+                action + " 시도가 너무 많습니다. " + minutes + "분 후 다시 시도해 주세요.",
+                Map.of("retryAfterSec", (retryAfterMs + 999L) / 1000L)
+        );
     }
 
     @PostMapping("/logout")

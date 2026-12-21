@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Position, PrismaClient } from '@prisma/client';
 import {
   DEFAULT_LEVERAGE,
   DEFAULT_MARGIN_MODE,
@@ -12,6 +12,7 @@ import {
   calculateMaxRemovableIsolatedMargin,
   calculateOrderLockedMargin,
   calculateUnrealizedPnl,
+  isIsolatedLiquidated,
   planLeverageAdjustment,
   roundPrice,
   roundQuantity,
@@ -46,6 +47,7 @@ import {
   computeRawFreeMargin,
   queryLeaderboard,
   queryPortfolioStats,
+  type UserSnapshotResult,
 } from './account-queries.js';
 import {
   clearPositionTpSlOnOrderCancelTx,
@@ -62,6 +64,43 @@ import {
   type UserEventPayload,
 } from './mappers.js';
 import type { UserLock } from './user-lock.js';
+
+const FALLBACK_ENTRY_BLOCKED_MESSAGE =
+  '시뮬레이션 폴백 시세에서는 신규·추가 진입과 포지션 반전을 할 수 없습니다. 보유 포지션 축소·청산만 가능합니다.';
+const FALLBACK_PAST_LIQUIDATION_MESSAGE =
+  '시뮬레이션 폴백 시세 기준으로 강제청산 조건을 넘은 포지션은 실시간 시세가 복구된 뒤 정산됩니다.';
+const FALLBACK_MARGIN_REMOVE_MESSAGE =
+  '시뮬레이션 폴백 시세에서는 격리 증거금을 제거할 수 없습니다.';
+
+/**
+ * While trading runs on SIMULATED_FALLBACK prices, liquidation is paused, so a
+ * manual close of a position already past its liquidation condition would
+ * realize a loss larger than its margin (negative wallet). Such positions are
+ * left for the liquidation engine once live prices return.
+ */
+function assertClosableDuringFallback(
+  marketHub: MarketHub,
+  snapshot: UserSnapshotResult,
+  pos: Position,
+  symbol: SymbolCode,
+): void {
+  if (marketHub.isLiquidationMonitoringActive()) return;
+  const markPrice = marketHub.getMarkPrice(symbol);
+  const pastLiquidation =
+    pos.marginMode === 'ISOLATED'
+      ? isIsolatedLiquidated(
+          symbol,
+          pos.side as PositionSide,
+          pos.entryPrice,
+          markPrice,
+          pos.quantity,
+          pos.isolatedMargin,
+        )
+      : snapshot.isCrossLiquidated;
+  if (pastLiquidation) {
+    throw new AppError(503, 'MARKET_UNAVAILABLE', FALLBACK_PAST_LIQUIDATION_MESSAGE);
+  }
+}
 
 export interface TradingEngineDeps {
   prisma: PrismaClient;
@@ -183,6 +222,20 @@ export class TradingEngine {
               409,
               'POSITION_EXISTS',
               '보유 중인 포지션이 있을 때는 마진 모드를 변경할 수 없습니다.',
+            );
+          }
+
+          // Binance blocks margin-mode changes while open orders exist: resting
+          // orders keep their original mode and would open a mismatched position.
+          if (
+            input.marginMode !== undefined &&
+            input.marginMode !== currentMode &&
+            openOrders.length > 0
+          ) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              '미체결 주문이 있을 때는 마진 모드를 변경할 수 없습니다. 주문을 먼저 취소해 주세요.',
             );
           }
 
@@ -650,6 +703,21 @@ export class TradingEngine {
           }
         }
 
+        // SIMULATED_FALLBACK: liquidation, limit fills and TP/SL are paused, so only
+        // risk-reducing orders are accepted (no new exposure on simulated prices).
+        if (!this.marketHub.isLiquidationMonitoringActive()) {
+          const reducesExisting =
+            existingPos !== null &&
+            existingPos.side !== intendedSide &&
+            input.quantity <= existingPos.quantity + 1e-9;
+          if (!reduceOnly && !reducesExisting) {
+            throw new AppError(503, 'MARKET_UNAVAILABLE', FALLBACK_ENTRY_BLOCKED_MESSAGE);
+          }
+          if (isMarketable && existingPos) {
+            assertClosableDuringFallback(this.marketHub, snapshot, existingPos, input.symbol);
+          }
+        }
+
         const effectiveLeverage =
           existingPos && existingPos.side === intendedSide
             ? existingPos.leverage
@@ -1033,6 +1101,15 @@ export class TradingEngine {
           );
         }
 
+        if (!this.marketHub.isLiquidationMonitoringActive()) {
+          const fallbackSnap = await buildUserSnapshotTx(
+            this.prisma,
+            this.marketHub,
+            userId,
+          );
+          assertClosableDuringFallback(this.marketHub, fallbackSnap, pos, symbol);
+        }
+
         const fillPrice = roundPrice(symbol, this.marketHub.getMarkPrice(symbol));
         const closeSide = pos.side === 'LONG' ? 'SELL' : 'BUY';
 
@@ -1316,6 +1393,9 @@ export class TradingEngine {
             }
             nextIsoMargin = roundUsdt(pos.isolatedMargin + amount);
           } else {
+            if (!this.marketHub.isLiquidationMonitoringActive()) {
+              throw new AppError(503, 'MARKET_UNAVAILABLE', FALLBACK_MARGIN_REMOVE_MESSAGE);
+            }
             const markPrice = this.marketHub.getMarkPrice(symbol);
             const maxRemovable = calculateMaxRemovableIsolatedMargin({
               symbol,
