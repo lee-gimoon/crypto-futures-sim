@@ -160,11 +160,16 @@ function runCodebaseScan() {
   return { scannedCount, findings };
 }
 
+// Node's default execFileSync buffer is 1 MiB; large PR diffs (e.g. a whole new
+// backend) exceed it and crash the audit with ENOBUFS, so allow up to 256 MiB.
+const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+
 function runGit(args) {
   return execFileSync('git', args, {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: GIT_MAX_BUFFER_BYTES,
   });
 }
 
