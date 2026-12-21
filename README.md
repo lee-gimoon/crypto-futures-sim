@@ -1,6 +1,6 @@
-# CryptoFutures Sim (`crypto-futures-sim`) `v1.0.0`
+# CryptoFutures Sim (`crypto-futures-sim`) `v1.1.0`
 
-![Version](https://img.shields.io/badge/version-1.0.0-F0B90B?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.1.0-F0B90B?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-22%20%2F%2024%2B-339933?style=flat-square&logo=node.js&logoColor=white)
 ![Tests](https://img.shields.io/badge/Tests-44%20files%20%C2%B7%20312%20cases-22C55E?style=flat-square)
