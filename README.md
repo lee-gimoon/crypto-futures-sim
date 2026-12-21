@@ -193,6 +193,12 @@ npm test                        # shared 선행 빌드 + Vitest 단위·속성·
 npm run test:coverage           # shared 선행 빌드 + Vitest 전체 테스트 + V8 커버리지 임계치 검증
 npm run test:e2e                # shared 선행 빌드 + Playwright Chromium E2E 테스트 (격리 포트 4001/5174, MARKET_MODE=mock)
 npm run test:regression         # 가드레일 + db:generate + lint + typecheck + build + test:coverage + 프로덕션 빌드 E2E 일괄 실행
+
+# Spring Boot 3.4 (Java 21) 코어 백엔드 (Phase 1, 포트 8080 · TS와 병행 실행)
+npm run dev:spring              # Spring Boot(8080, MARKET_MODE=auto) + Web(5173) 병행 개발 서버
+npm run build:spring            # Gradle Wrapper bootJar 빌드 (services/server-spring/dist/libs/*.jar)
+npm run test:spring             # JUnit 5 단위 · 통합 테스트 실행
+npm run test:e2e:spring         # Playwright 코어 E2E 4종 교차 검증 (격리 포트 4002/5175, MARKET_MODE=mock)
 ```
 
 ### Playwright E2E 실행 참고
@@ -210,6 +216,7 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 
 - [SPEC.md](./SPEC.md) — API · WebSocket · DB 스키마 · 선물 계산 공식 상세 설계서 (SSOT)
 - [docs/COPILOT_SPEC.md](./docs/COPILOT_SPEC.md) — AI 트레이딩 코파일럿 확장 상세 기술 설계서 (SSOT, 구현 완료)
+- [docs/TS_VS_SPRING_COMPARISON.md](./docs/TS_VS_SPRING_COMPARISON.md) — TypeScript(Fastify) vs Spring Boot(Java 21) 코어 백엔드 1:1 비교 및 전환 가이드
 - [docs/PROMPT_GUIDE.md](./docs/PROMPT_GUIDE.md) — 상황별 실전 프롬프트 가이드 (`SPEC.md` vs `COPILOT_SPEC.md` 구분 · 기능 추가 · 실데이터 검수 · `ship-pr`)
 - [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
 - [TESTING.md](./TESTING.md) — 전체 테스트 목록(44개 파일 · 306개 케이스) 및 로컬/CI 파이프라인 실행 순서 가이드

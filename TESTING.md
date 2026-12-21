@@ -176,4 +176,11 @@ npm run build                   # 전체 프로덕션 빌드
 npm test                        # Vitest 279개 테스트 (커버리지 없이 빠르게)
 npm run test:coverage           # Vitest 279개 + V8 커버리지 임계치 검증
 npm run test:e2e                # Playwright E2E 단독 실행 (개발 서버 tsx + vite dev 기반)
+
+# Spring Boot 3.4 (Java 21) 코어 백엔드 병행 검증 (Phase 1)
+npm run build:spring            # Gradle Wrapper bootJar 빌드 (dist/libs/*.jar)
+npm run test:spring             # JUnit 5 단위 · 통합 테스트 실행 (인메모리 H2)
+npm run test:e2e:spring         # Spring Boot(4002) + Web preview(5175) 대상 코어 E2E 4종 교차 검증
 ```
+
+> Spring Boot 백엔드와 TypeScript 백엔드의 상세 1:1 구조·테스트 비교는 [`docs/TS_VS_SPRING_COMPARISON.md`](./docs/TS_VS_SPRING_COMPARISON.md)를 참고하세요. Spring E2E(`playwright.spring.config.ts`)는 실행 시 `pretest:e2e:spring`으로 `@crypto-futures-sim/shared`·`@crypto-futures-sim/web`을 자동 빌드(또는 `E2E_USE_BUILD=false` 시 Vite dev)하고, `services/server-spring/data/e2e*`를 매 실행 전 초기화한 뒤 `copilot.spec.ts`를 제외한 코어 4개 스펙(`auth`, `trading-flow`, `deterministic-events`, `portfolio-leaderboard`)을 검증합니다.

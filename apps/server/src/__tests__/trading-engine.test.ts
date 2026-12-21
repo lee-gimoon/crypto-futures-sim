@@ -1672,14 +1672,17 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
 
       // TradingEngine mutations call settleUserLiquidations internally; underwater BTC must NOT liquidate
       await engine.updatePreference(userId, { symbol: 'SOLUSDT', leverage: 5 });
-      await engine.placeOrder(userId, {
-        symbol: 'SOLUSDT',
-        side: 'BUY',
-        type: 'MARKET',
-        marginMode: 'ISOLATED',
-        leverage: 5,
-        quantity: 1,
-      });
+      // New exposure is refused while paused (SIMULATED_FALLBACK), after the pre-settle pass ran
+      await expect(
+        engine.placeOrder(userId, {
+          symbol: 'SOLUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 5,
+          quantity: 1,
+        }),
+      ).rejects.toMatchObject({ statusCode: 503, code: 'MARKET_UNAVAILABLE' });
       await engine.updatePositionTpSl(userId, 'ETHUSDT', {
         takeProfitPrice: 3600,
         stopLossPrice: null,
@@ -2299,5 +2302,171 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
     const liqTrade = tradesPrecedence.find((t) => t.action === 'LIQUIDATION');
     expect(liqTrade).toBeDefined();
     expect(liqTrade?.fee).toBe(0);
+  });
+
+  it('accepts only risk-reducing orders while liquidation monitoring is paused (SIMULATED_FALLBACK)', async () => {
+    const userId = await createTestUser('fallback-policy', 10_000);
+    await engine.placeOrder(userId, {
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      type: 'MARKET',
+      marginMode: 'ISOLATED',
+      leverage: 10,
+      quantity: 0.1,
+    });
+
+    const activeSpy = vi
+      .spyOn(marketHub, 'isLiquidationMonitoringActive')
+      .mockReturnValue(false);
+    try {
+      const blocked = { statusCode: 503, code: 'MARKET_UNAVAILABLE' };
+      // Adding to the position, flipping it, and resting new-entry LIMITs are refused
+      await expect(
+        engine.placeOrder(userId, {
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.01,
+        }),
+      ).rejects.toMatchObject(blocked);
+      await expect(
+        engine.placeOrder(userId, {
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.2,
+        }),
+      ).rejects.toMatchObject(blocked);
+      await expect(
+        engine.placeOrder(userId, {
+          symbol: 'ETHUSDT',
+          side: 'BUY',
+          type: 'LIMIT',
+          price: 3000,
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+        }),
+      ).rejects.toMatchObject(blocked);
+
+      // Withdrawing isolated margin is refused; reducing the position is allowed
+      await expect(
+        engine.adjustPositionMargin(userId, 'BTCUSDT', { action: 'REMOVE', amount: 1 }),
+      ).rejects.toMatchObject(blocked);
+      await engine.placeOrder(userId, {
+        symbol: 'BTCUSDT',
+        side: 'SELL',
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 0.05,
+      });
+      const [reduced] = await engine.getPositions(userId);
+      expect(reduced?.quantity).toBeCloseTo(0.05, 9);
+
+      // A position already past its liquidation condition is left for the liquidation engine
+      marketHub.setPrice('BTCUSDT', 80000);
+      const walletBefore = (await engine.getAccountSummary(userId)).walletBalance;
+      await expect(engine.closePosition(userId, 'BTCUSDT')).rejects.toMatchObject(blocked);
+      await expect(
+        engine.placeOrder(userId, {
+          symbol: 'BTCUSDT',
+          side: 'SELL',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.05,
+          reduceOnly: true,
+        }),
+      ).rejects.toMatchObject(blocked);
+      expect((await engine.getAccountSummary(userId)).walletBalance).toBe(walletBefore);
+      expect(await engine.getPositions(userId)).toHaveLength(1);
+    } finally {
+      activeSpy.mockRestore();
+    }
+  });
+
+  it('blocks margin-mode changes while open orders exist on the symbol', async () => {
+    const userId = await createTestUser('mode-open-orders', 10_000);
+    const resting = await engine.placeOrder(userId, {
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 90000,
+      marginMode: 'ISOLATED',
+      leverage: 10,
+      quantity: 0.01,
+    });
+
+    await expect(
+      engine.updatePreference(userId, { symbol: 'BTCUSDT', marginMode: 'CROSS' }),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+    // Leverage-only changes and other symbols are unaffected
+    await engine.updatePreference(userId, { symbol: 'BTCUSDT', leverage: 5 });
+    await engine.updatePreference(userId, { symbol: 'ETHUSDT', marginMode: 'CROSS' });
+
+    await engine.cancelOrder(userId, resting.order.id);
+    const updated = await engine.updatePreference(userId, {
+      symbol: 'BTCUSDT',
+      marginMode: 'CROSS',
+    });
+    expect(updated.marginMode).toBe('CROSS');
+  });
+
+  it('shrinks resting reduceOnly LIMIT orders to the remaining position after a partial close', async () => {
+    const userId = await createTestUser('reduce-only-shrink', 10_000);
+    await engine.placeOrder(userId, {
+      symbol: 'BTCUSDT',
+      side: 'BUY',
+      type: 'MARKET',
+      marginMode: 'ISOLATED',
+      leverage: 10,
+      quantity: 0.1,
+    });
+    const resting = await engine.placeOrder(userId, {
+      symbol: 'BTCUSDT',
+      side: 'SELL',
+      type: 'LIMIT',
+      price: 100000,
+      marginMode: 'ISOLATED',
+      leverage: 10,
+      quantity: 0.1,
+      reduceOnly: true,
+    });
+
+    await engine.closePosition(userId, 'BTCUSDT', 0.04);
+    const shrunk = await prisma.order.findUniqueOrThrow({ where: { id: resting.order.id } });
+    expect(shrunk.status).toBe('OPEN');
+    expect(shrunk.quantity).toBeCloseTo(0.06, 9);
+
+    marketHub.setPrice('BTCUSDT', 100000);
+    await monitor.processTick('BTCUSDT');
+    const filled = await prisma.order.findUniqueOrThrow({ where: { id: resting.order.id } });
+    expect(filled.status).toBe('FILLED');
+    expect(filled.filledQuantity).toBeCloseTo(filled.quantity, 9);
+    expect(await engine.getPositions(userId)).toHaveLength(0);
+  });
+
+  it('keeps the exact weighted-average entry price when adding to a position', async () => {
+    const userId = await createTestUser('merged-entry', 10_000);
+    const base = {
+      symbol: 'BTCUSDT' as const,
+      side: 'BUY' as const,
+      type: 'MARKET' as const,
+      marginMode: 'CROSS' as const,
+      leverage: 10,
+    };
+    await engine.placeOrder(userId, { ...base, quantity: 0.001 });
+    marketHub.setPrice('BTCUSDT', 95000.2);
+    await monitor.waitForPending();
+    await engine.placeOrder(userId, { ...base, quantity: 0.002 });
+
+    const [pos] = await engine.getPositions(userId);
+    // (95000 * 0.001 + 95000.2 * 0.002) / 0.003 = 95000.1333..., not snapped to the 0.1 tick
+    expect(pos?.entryPrice).toBeCloseTo(95000.13333333, 8);
   });
 });

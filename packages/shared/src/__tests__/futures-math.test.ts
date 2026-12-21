@@ -214,6 +214,8 @@ describe('packages/shared futures-math exhaustive unit tests', () => {
   describe('Merged entry price, TP/SL validation & triggers, max order quantity', () => {
     it('computes weighted average entry price when adding to position', () => {
       expect(calculateMergedEntryPrice(0.1, 90_000, 0.3, 94_000, 'BTCUSDT')).toBe(93_000);
+      // Like Binance, the average is not snapped to the 0.1 tick (8-decimal precision kept)
+      expect(calculateMergedEntryPrice(0.001, 95_000, 0.002, 95_000.2, 'BTCUSDT')).toBe(95_000.13333333);
     });
 
     it('validates and triggers TP/SL correctly for LONG and SHORT', () => {

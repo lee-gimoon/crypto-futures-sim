@@ -20,6 +20,7 @@ import {
 import { ZodError } from 'zod';
 import type {
   AccountSummaryResponse,
+  ApiErrorResponse,
   AuthResponse,
   CancelAllOrdersResponse,
   CancelOrderResponse,
@@ -1754,5 +1755,40 @@ describe('API & WebSocket Layer 2 integration tests', () => {
       'alpha_eq',
       'beta_eq',
     ]);
+  });
+
+  it('throttles repeated failed logins per email and hides unknown accounts', async () => {
+    await registerUser('throttle@test.local', 'throttle_user');
+    const login = (email: string, password: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { email, password },
+      });
+
+    const unknown = await login('nobody@test.local', 'whatever123');
+    expect(unknown.statusCode).toBe(401);
+    expect(unknown.json<ApiErrorResponse>().error.message).toBe(
+      '이메일 또는 비밀번호가 올바르지 않습니다.',
+    );
+
+    for (let i = 0; i < 10; i++) {
+      expect((await login('throttle@test.local', 'wrong-password')).statusCode).toBe(401);
+    }
+    // Even the correct password is refused once the email is throttled
+    const throttled = await login('throttle@test.local', 'password123');
+    expect(throttled.statusCode).toBe(429);
+    expect(throttled.json<ApiErrorResponse>().error.code).toBe('RATE_LIMITED');
+  });
+
+  it('rejects /ws handshakes from foreign browser origins', async () => {
+    await expect(
+      app.injectWS('/ws', { headers: { origin: 'https://evil.example' } }),
+    ).rejects.toThrow();
+
+    const allowed = await app.injectWS('/ws', {
+      headers: { origin: 'http://localhost:5173' },
+    });
+    allowed.terminate();
   });
 });

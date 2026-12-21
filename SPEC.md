@@ -15,12 +15,14 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
    - 이메일 · 비밀번호 · 닉네임 회원가입 / 로그인 / 로그아웃 / 세션 조회(`GET /api/auth/me`)
    - 비밀번호 해싱: Node 내장 `crypto.scryptSync` + 16-byte 랜덤 솔트
    - 세션 인증: `HttpOnly`, `SameSite=Lax` JWT 쿠키 (`Authorization: Bearer` 헤더 보조 지원)
+   - 인증 남용 방지: 로그인 실패는 이메일당 15분 10회·IP당 15분 30회, 회원가입은 IP당 15분 60회를 넘으면 `429 RATE_LIMITED`(프로세스 메모리 고정 윈도). 존재하지 않는 이메일도 더미 해시로 동일한 해싱 비용을 들여 응답 시간으로 가입 여부를 추정할 수 없게 함
+   - `/ws` 핸드셰이크 Origin 검사: `CLIENT_ORIGIN`·같은 출처만 허용(`production` 외에는 `localhost`/`127.0.0.1` 추가 허용), `Origin` 헤더가 없는 비브라우저 클라이언트는 허용
    - 신규 가입 시 가상 시드 **`10,000.00 USDT`** 자동 지급 + `INITIAL_SEED` 원장 기록
    - 계좌 리셋(`POST /api/account/reset`): 오픈 포지션·미체결 주문 전부 정리 후 `10,000.00 USDT` 초기화, `resetCount` 증가, `lastResetAt` 갱신, `RESET` 원장 기록. 리셋 이후 `GET /api/orders`·`GET /api/trades`·포트폴리오 통계·리더보드 집계는 `createdAt > lastResetAt` 기준의 현재 라운드 내역만 조회하며, `GET /api/account/ledger`는 `INITIAL_SEED`·`RESET` 포함 전체 원장 감사 이력을 유지
 2. **지원 심볼 & 실시간 시세 연동**
    - 고정 3종목: **`BTCUSDT`**, **`ETHUSDT`**, **`SOLUSDT`**
    - Binance USDT-M Futures REST(`fapi.binance.com`) + 분리 WebSocket(`fstream.binance.com` — `/market/stream` 및 `/public/stream`) 실시간 마크가(`markPrice`), 24h 미니 티커(`@miniTicker`), 20호가(`@depth20@100ms`), 실시간 체결(`@aggTrade`), 6개 타임프레임 캔들(`1m`, `5m`, `15m`, `1h`, `4h`, `1d`)
-   - `MARKET_MODE=live | mock | auto` 지원 (`auto` 기본값: Binance 연결 불가 시 직전 마크가 기준 시뮬레이션 피드(`SIMULATED_FALLBACK`)로 자동 폴백 + UI 상태 배지 표기 및 `LiquidationMonitor`·강제청산 정산 일시 중지; `live` 모드 미연결(`CONNECTING`/`DISCONNECTED`) 시 주문·TP/SL 설정 `503 MARKET_UNAVAILABLE` 거부 및 청산 감시 중지)
+   - `MARKET_MODE=live | mock | auto` 지원 (`auto` 기본값: Binance 연결 불가 시 직전 마크가 기준 시뮬레이션 피드(`SIMULATED_FALLBACK`)로 자동 폴백 + UI 상태 배지 표기 및 `LiquidationMonitor`·강제청산 정산 일시 중지. 폴백 중에는 위험을 줄이는 주문(`reduceOnly`, 보유 수량 이하의 반대 방향 축소·청산)만 받고 신규·추가 진입·반전 주문과 격리 증거금 제거는 `503 MARKET_UNAVAILABLE`로 거부하며, 폴백 시세 기준 강제청산 조건을 넘은 포지션의 즉시 청산도 거부해 실시간 시세 복구 후 청산 엔진이 정산; `live` 모드 미연결(`CONNECTING`/`DISCONNECTED`) 시 주문·TP/SL 설정 `503 MARKET_UNAVAILABLE` 거부 및 청산 감시 중지)
 3. **선물 거래 메커니즘**
    - 마진 모드: **격리(`ISOLATED`)** + **교차(`CROSS`)** 모두 지원
    - 포지션 모드: **단방향(`One-Way`)** — 심볼당 `LONG` 또는 `SHORT` 1개 포지션 보유
@@ -304,8 +306,8 @@ crypto-futures-sim/
      - 잔고 클램프: Pass 1 이후 남은 격리 포지션 증거금 합계 `isolatedUsed`를 하한으로 하여 `clampedBalance = roundUsdt(Math.max(isolatedUsed, currentBalance + totalCrossPnl))`로 정산하고, `ledgerDelta = roundUsdt(clampedBalance - currentBalance)`를 일괄 `LedgerEntry(type: 'LIQUIDATION', amount: ledgerDelta, balanceAfter: clampedBalance)`에 기록함.
      - 클램프 정합성: `ledgerDelta !== totalCrossPnl`인 경우(잔고가 `isolatedUsed`에 클램프된 경우) 차이 `clampOffset = roundUsdt(ledgerDelta - totalCrossPnl)`을 손실 교차 포지션(`cpPnl < 0`)의 손실 크기(`|cpPnl|`)에 비례 분배(마지막 손실 포지션이 반올림 잔차 흡수, 손실 포지션이 없으면 마지막 교차 포지션이 흡수)해 각 `Trade.realizedPnl` 및 `USER_EVENT.pnl`을 조정함으로써 **`sum(Trade.realizedPnl) === LedgerEntry.amount`**를 보장함.
 6. **단방향(One-Way) 포지션 병합 · 부분청산 · 반전 규칙**
-   - **동일 방향 추가**: `newQty = oldQty + fillQty`, `newEntry = (oldEntry * oldQty + fillPrice * fillQty) / newQty`, `newIsolatedMargin = oldIsolatedMargin + (fillPrice * fillQty / leverage)` (단, 기존 포지션이 `ISOLATED`인 경우 동일 마진모드 유지)
-   - **반대 방향 부분 청산 (`fillQty < oldQty`)**: `closeRatio = fillQty / oldQty`, `realizedPnl = sideSign * (fillPrice - oldEntry) * fillQty`, `newQty = oldQty - fillQty`, `newIsolatedMargin = oldIsolatedMargin * (1 - closeRatio)`
+   - **동일 방향 추가**: `newQty = oldQty + fillQty`, `newEntry = (oldEntry * oldQty + fillPrice * fillQty) / newQty` (바이낸스처럼 틱 단위로 반올림하지 않고 소수 8자리 정밀도 유지), `newIsolatedMargin = oldIsolatedMargin + (fillPrice * fillQty / leverage)` (단, 기존 포지션이 `ISOLATED`인 경우 동일 마진모드 유지)
+   - **반대 방향 부분 청산 (`fillQty < oldQty`)**: `closeRatio = fillQty / oldQty`, `realizedPnl = sideSign * (fillPrice - oldEntry) * fillQty`, `newQty = oldQty - fillQty`, `newIsolatedMargin = oldIsolatedMargin * (1 - closeRatio)`. 미체결 TP/SL 수량은 `newQty`로 맞추고, `newQty`보다 큰 미체결 `reduceOnly` `LIMIT` 주문은 `newQty`로 자동 축소(바이낸스 reduceOnly 자동 조정)
    - **반대 방향 전량 청산 (`fillQty === oldQty`)**: `realizedPnl` 정산, 포지션 삭제, 연결된 TP/SL 주문 자동 취소
    - **반대 방향 반전 (`fillQty > oldQty`, `reduceOnly === false`)**: 기존 `oldQty` 전량 청산(연결 TP/SL 취소) 후 잔여 `remQty = fillQty - oldQty`로 반대 방향 신규 포지션 개설
 7. **TP / SL 트리거 조건 (`triggerBy = MARK_PRICE`)**
@@ -331,7 +333,7 @@ crypto-futures-sim/
    - **격리 마진 추가 (`ADD`)**: `maxAddable = max(0, min(availableBalance, walletBalance - isolatedUsed))` 한도 내에서 `position.isolatedMargin`을 증가시킴(`walletBalance` 불변, 원장/수익곡선 미기록).
    - **격리 마진 제거 (`REMOVE`)**: `floorMargin = max(requiredInitialMargin, maintenanceMargin)` 기준으로 `maxRemovable = max(0, min(isolatedMargin - floorMargin, isolatedMargin + uPnL - floorMargin))` 한도 내에서만 회수 허용(개시증거금 이하 인출 및 미실현 수익 인출 차단).
    - **포지션 보유 중 레버리지 조정**:
-     - `marginMode` 변경은 포지션 보유 중 계속 `409 POSITION_EXISTS`로 차단함.
+     - `marginMode` 변경은 포지션 보유 중 계속 `409 POSITION_EXISTS`로 차단하며, 포지션이 없어도 해당 심볼에 미체결 주문이 있으면 `409 CONFLICT`로 차단함(대기 주문이 이전 마진 모드로 체결되는 불일치 방지).
      - `CROSS` 레버리지 변경: 개시증거금 증감분을 `availableBalance`에 반영(하향 시 부족하면 `400 INSUFFICIENT_MARGIN`).
      - `ISOLATED` 레버리지 변경: 하향 시 새 `requiredInitialMargin` 대비 부족분을 `availableBalance`에서 자동 투입하며, 상향 시 기존 `isolatedMargin`은 유지해 청산가 급변을 방지함(초과분은 격리 마진 제거로 수동 회수 가능).
      - 같은 심볼의 `OPEN` `LIMIT` 주문은 새 레버리지 기준으로 `leverage`와 `lockedMargin`을 함께 재계산하며(`TAKE_PROFIT_MARKET`/`STOP_MARKET`/`reduceOnly`는 `leverage`만 동기화), 포지션+주문 총 추가 필요 증거금 부족 시 `400 INSUFFICIENT_MARGIN`으로 거부함.

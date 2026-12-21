@@ -22,6 +22,40 @@ import type {
 } from '../market/types.js';
 import type { MarketTradeDto } from '@crypto-futures-sim/shared';
 
+export interface WsServerOptions {
+  /** Allowed browser origin of the web client (CLIENT_ORIGIN). */
+  clientOrigin?: string;
+  /** In production only clientOrigin / same-origin pages may open /ws. */
+  production?: boolean;
+}
+
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Cross-Site WebSocket Hijacking guard (mirrors the Spring server's
+ * setAllowedOrigins): browsers always send Origin on a WebSocket handshake,
+ * so a page from another site cannot open an authenticated /ws session.
+ * Requests without Origin (non-browser clients) are allowed, as in Spring.
+ */
+export function isWsOriginAllowed(
+  origin: string | undefined,
+  host: string | undefined,
+  options: WsServerOptions,
+): boolean {
+  if (!origin) return true;
+  if (options.clientOrigin && origin === options.clientOrigin) return true;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (host && parsed.host === host) return true;
+  return !options.production && LOOPBACK_HOSTNAMES.has(parsed.hostname);
+}
+
 interface WsClientState {
   socket: WebSocket;
   userId: string | null;
@@ -33,6 +67,7 @@ export class WsServer implements EngineNotifier {
   private readonly app: FastifyInstance;
   private readonly marketHub: MarketHub;
   private readonly tradingEngine: TradingEngine;
+  private readonly options: WsServerOptions;
   private readonly clients = new Set<WsClientState>();
   private readonly userClients = new Map<string, Set<WsClientState>>();
 
@@ -80,10 +115,12 @@ export class WsServer implements EngineNotifier {
     app: FastifyInstance,
     marketHub: MarketHub,
     tradingEngine: TradingEngine,
+    options: WsServerOptions = {},
   ) {
     this.app = app;
     this.marketHub = marketHub;
     this.tradingEngine = tradingEngine;
+    this.options = options;
   }
 
   register(): void {
@@ -93,7 +130,23 @@ export class WsServer implements EngineNotifier {
     this.marketHub.on('trade', this.onTrade);
     this.marketHub.on('kline', this.onKline);
 
-    this.app.get('/ws', { websocket: true }, (socket, req) => {
+    this.app.get(
+      '/ws',
+      {
+        websocket: true,
+        preValidation: async (req, reply) => {
+          const origin = req.headers.origin;
+          if (!isWsOriginAllowed(origin, req.headers.host, this.options)) {
+            await reply.code(403).send({
+              error: {
+                code: 'UNAUTHORIZED',
+                message: '허용되지 않은 출처(Origin)의 WebSocket 연결입니다.',
+              },
+            });
+          }
+        },
+      },
+      (socket, req) => {
       const userId = this.authenticateRequest(req);
       const client: WsClientState = {
         socket,

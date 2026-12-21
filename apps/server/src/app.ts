@@ -221,7 +221,10 @@ export async function buildApp(
     marketHub,
     userLock,
   });
-  const wsServer = new WsServer(app, marketHub, tradingEngine);
+  const wsServer = new WsServer(app, marketHub, tradingEngine, {
+    clientOrigin: config.CLIENT_ORIGIN,
+    production: config.NODE_ENV === 'production',
+  });
 
   tradingEngine.setNotifier(wsServer);
   liquidationMonitor.setNotifier(wsServer);

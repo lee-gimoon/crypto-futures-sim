@@ -486,17 +486,25 @@ export function isCrossLiquidated(crossEquity: number, totalCrossMM: number): bo
   return crossEquity <= totalCrossMM || crossEquity <= 0;
 }
 
+/**
+ * Decimal precision kept for a merged (averaged) entry price. Like Binance, the
+ * weighted average is NOT snapped to the symbol tick size, so realized PnL stays
+ * exact across multiple fills; the extra precision only trims IEEE-754 noise.
+ */
+export const ENTRY_PRICE_DECIMALS = 8;
+
 export function calculateMergedEntryPrice(
   oldQty: number,
   oldEntryPrice: number,
   addQty: number,
   addPrice: number,
-  symbol: SymbolCode,
+  // Kept for call-site compatibility; the average is intentionally not tick-rounded.
+  _symbol: SymbolCode,
 ): number {
   const totalQty = oldQty + addQty;
   if (totalQty <= 0) return 0;
   const weighted = (oldQty * oldEntryPrice + addQty * addPrice) / totalQty;
-  return roundPrice(symbol, weighted);
+  return roundToDecimals(weighted, ENTRY_PRICE_DECIMALS);
 }
 
 export function isTpSlTriggered(
