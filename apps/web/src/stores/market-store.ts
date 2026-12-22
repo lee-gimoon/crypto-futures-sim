@@ -33,6 +33,8 @@ export interface MarketState {
   orderbook: OrderBookDto | null;
   recentTrades: MarketTradeDto[];
   candles: CandleDto[];
+  /** Increases whenever `candles` is replaced by a full load, so the chart redraws. */
+  candlesRevision: number;
   lastKlineUpdate: KlineUpdateSnapshot | null;
   selectedOrderPrice: SelectedOrderPrice | null;
   isLoadingMarket: boolean;
@@ -42,6 +44,8 @@ export interface MarketState {
   setInterval: (interval: KlineInterval) => Promise<void>;
   loadInitialMarket: () => Promise<void>;
   loadSymbolData: (symbol: SymbolCode, interval: KlineInterval) => Promise<void>;
+  /** Reloads the current chart in place. Returns false when it should be retried. */
+  refreshCandles: () => Promise<boolean>;
   handleWsMessage: (msg: WsServerMessage) => void;
   selectOrderBookPrice: (price: number) => void;
   resetStore: () => void;
@@ -74,6 +78,22 @@ function mergeCandle(candles: CandleDto[], nextCandle: CandleDto): CandleDto[] {
   return candles;
 }
 
+/** Applies a full candle load without losing a newer bar that arrived over WS meanwhile. */
+function withLoadedCandles(
+  state: MarketState,
+  loaded: CandleDto[],
+): Pick<MarketState, 'candles' | 'candlesRevision' | 'lastKlineUpdate'> {
+  const lastLoaded = loaded[loaded.length - 1];
+  const live = state.lastKlineUpdate;
+  const isLiveNewer =
+    live !== null && (!lastLoaded || live.candle.time > lastLoaded.time);
+  return {
+    candles: isLiveNewer ? mergeCandle(loaded, live.candle) : loaded,
+    candlesRevision: state.candlesRevision + 1,
+    lastKlineUpdate: isLiveNewer ? live : null,
+  };
+}
+
 export const useMarketStore = create<MarketState>((set, get) => ({
   activeSymbol: 'BTCUSDT',
   activeInterval: '15m',
@@ -83,6 +103,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   orderbook: null,
   recentTrades: [],
   candles: [],
+  candlesRevision: 0,
   lastKlineUpdate: null,
   selectedOrderPrice: null,
   isLoadingMarket: false,
@@ -117,10 +138,10 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     try {
       const klinesRes = await apiClient.getKlines({ symbol, interval, limit: 300 });
       if (get().activeSymbol === symbol && get().activeInterval === interval) {
-        set({
-          candles: klinesRes.candles,
+        set((state) => ({
+          ...withLoadedCandles(state, klinesRes.candles),
           isLoadingMarket: false,
-        });
+        }));
       }
     } catch {
       if (get().activeSymbol === symbol && get().activeInterval === interval) {
@@ -154,17 +175,33 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       ]);
 
       if (get().activeSymbol === symbol && get().activeInterval === interval) {
-        set({
-          candles: klinesRes.candles,
+        set((state) => ({
+          ...withLoadedCandles(state, klinesRes.candles),
           orderbook: orderbookRes,
           recentTrades: tradesRes.trades.slice(0, 50),
           isLoadingMarket: false,
-        });
+        }));
       }
     } catch {
       if (get().activeSymbol === symbol && get().activeInterval === interval) {
         set({ isLoadingMarket: false });
       }
+    }
+  },
+
+  async refreshCandles() {
+    const { activeSymbol: symbol, activeInterval: interval } = get();
+    try {
+      const res = await apiClient.getKlines({ symbol, interval, limit: 300 });
+      if (get().activeSymbol !== symbol || get().activeInterval !== interval) {
+        // The user moved to another chart, which loads its own candles.
+        return true;
+      }
+      if (res.candles.length === 0) return false;
+      set((state) => withLoadedCandles(state, res.candles));
+      return true;
+    } catch {
+      return false;
     }
   },
 

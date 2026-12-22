@@ -74,6 +74,8 @@ export interface CopilotState {
   messages: CopilotMessageDto[];
   isLoadingSessions: boolean;
   isStreaming: boolean;
+  /** Conversation the running reply belongs to; it may not be the one on screen. */
+  streamingSessionId: string | null;
   streamingContent: string;
   stageTimeline: CopilotStageItem[];
   executingMessageId: string | null;
@@ -109,6 +111,16 @@ export interface CopilotState {
 
 let activeStreamController: AbortController | null = null;
 let optimisticSeq = 0;
+/** Changes when a newer selection makes a pending conversation load obsolete. */
+let sessionLoadSeq = 0;
+let loadingSessionId: string | null = null;
+
+const STREAM_IDLE = {
+  isStreaming: false,
+  streamingSessionId: null,
+  streamingContent: '',
+  stageTimeline: [],
+} satisfies Partial<CopilotState>;
 
 function isPriceDriftDetails(value: unknown): value is PriceDriftDetailsDto {
   if (typeof value !== 'object' || value === null) return false;
@@ -129,6 +141,20 @@ function replaceMessage(
   return list.map((m, i) => (i === idx ? next : m));
 }
 
+/** Updates a card unless the user has moved on to another conversation. */
+function withActionResult(
+  state: CopilotState,
+  message: CopilotMessageDto,
+): CopilotMessageDto[] {
+  return state.activeSessionId === message.sessionId
+    ? replaceMessage(state.messages, message)
+    : state.messages;
+}
+
+function describeStreamError(message: string, onScreen: boolean): string {
+  return onScreen ? message : `다른 대화의 응답을 받지 못했습니다: ${message}`;
+}
+
 export const useCopilotStore = create<CopilotState>((set, get) => ({
   isOpen: false,
   panelWidth: readStoredPanelWidth(),
@@ -143,9 +169,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   activeSession: null,
   messages: [],
   isLoadingSessions: false,
-  isStreaming: false,
-  streamingContent: '',
-  stageTimeline: [],
+  ...STREAM_IDLE,
   executingMessageId: null,
   priceDriftByMessageId: {},
   error: null,
@@ -226,9 +250,12 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   },
 
   async selectSession(sessionId) {
+    const seq = ++sessionLoadSeq;
+    loadingSessionId = sessionId;
     set({ isLoadingSessions: true, error: null });
     try {
       const res = await apiClient.getCopilotSession(sessionId);
+      if (seq !== sessionLoadSeq) return;
       set({
         activeSessionId: res.session.id,
         activeSession: res.session,
@@ -237,6 +264,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
         priceDriftByMessageId: {},
       });
     } catch (err) {
+      if (seq !== sessionLoadSeq) return;
       set({
         isLoadingSessions: false,
         error:
@@ -244,6 +272,8 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
             ? err.message
             : '대화 내역을 불러오지 못했습니다.',
       });
+    } finally {
+      if (seq === sessionLoadSeq) loadingSessionId = null;
     }
   },
 
@@ -251,13 +281,14 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     set({ error: null });
     try {
       const res = await apiClient.createCopilotSession({});
+      sessionLoadSeq += 1;
+      loadingSessionId = null;
       set((state) => ({
         sessions: [res.session, ...state.sessions].slice(0, 20),
         activeSessionId: res.session.id,
         activeSession: res.session,
         messages: [],
-        streamingContent: '',
-        stageTimeline: [],
+        isLoadingSessions: false,
         priceDriftByMessageId: {},
       }));
       return res.session;
@@ -276,6 +307,9 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     set({ error: null });
     try {
       await apiClient.deleteCopilotSession(sessionId);
+      if (get().streamingSessionId === sessionId) {
+        get().cancelStream();
+      }
       const remaining = get().sessions.filter((s) => s.id !== sessionId);
       const deletingActive = get().activeSessionId === sessionId;
       set({
@@ -324,7 +358,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
 
   async sendMessage(content, opts) {
     const trimmed = content.trim();
-    if (!trimmed || get().isStreaming) return;
+    if (!trimmed || get().isStreaming || get().isLoadingSessions) return;
 
     set({ error: null });
 
@@ -355,10 +389,13 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     activeStreamController?.abort();
     const controller = new AbortController();
     activeStreamController = controller;
+    const streamSessionId = sessionId;
+    const isOnScreen = () => get().activeSessionId === streamSessionId;
 
     set((state) => ({
       messages: [...state.messages, optimisticUserMsg],
       isStreaming: true,
+      streamingSessionId: streamSessionId,
       streamingContent: '',
       stageTimeline: [],
       error: null,
@@ -374,6 +411,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
         },
         signal: controller.signal,
         onEvent: (event) => {
+          if (controller.signal.aborted) return;
           if (event.type === 'stage') {
             set((state) => ({
               stageTimeline: [
@@ -387,7 +425,9 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
             }));
           } else if (event.type === 'message') {
             set((state) => {
-              const updatedSession = state.activeSession
+              const onScreen = state.activeSessionId === event.sessionId;
+              const updatedSession =
+                onScreen && state.activeSession
                 ? {
                     ...state.activeSession,
                     title: event.sessionTitle,
@@ -395,7 +435,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
                       event.message.symbol ?? state.activeSession.activeSymbol,
                     updatedAt: event.message.createdAt,
                   }
-                : null;
+                : state.activeSession;
 
               const nextSessions = state.sessions.map((s) =>
                 s.id === event.sessionId
@@ -410,27 +450,37 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
               );
 
               return {
-                messages: replaceMessage(state.messages, event.message),
+                messages: onScreen
+                  ? replaceMessage(state.messages, event.message)
+                  : state.messages,
                 streamingContent: '',
                 activeSession: updatedSession,
                 sessions: nextSessions,
               };
             });
 
+            if (loadingSessionId === event.sessionId) {
+              // That conversation is being opened right now and may miss this reply.
+              void get().selectSession(event.sessionId);
+            }
+
             if (event.accountSnapshot) {
               useTradingStore.getState().applyAccountUpdate(event.accountSnapshot);
               void useTradingStore.getState().fetchTradingData();
             }
           } else if (event.type === 'error') {
-            set({ error: event.message });
+            set({ error: describeStreamError(event.message, isOnScreen()) });
           }
         },
       });
 
+      if (controller.signal.aborted) return;
+
       if (
-        opts?.choiceKind === 'LOW_CONFIDENCE_HOLD' ||
-        opts?.choiceKind === 'LOW_CONFIDENCE_LIMIT' ||
-        opts?.choiceKind === 'LOW_CONFIDENCE_SMALL_MARKET'
+        isOnScreen() &&
+        (opts?.choiceKind === 'LOW_CONFIDENCE_HOLD' ||
+          opts?.choiceKind === 'LOW_CONFIDENCE_LIMIT' ||
+          opts?.choiceKind === 'LOW_CONFIDENCE_SMALL_MARKET')
       ) {
         await get().refreshActiveSession();
       }
@@ -439,6 +489,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
       void apiClient
         .getCopilotPreferences()
         .then((prefRes) => {
+          if (controller.signal.aborted) return;
           set({
             preference: prefRes.preference,
             runtimeSource: prefRes.runtimeSource,
@@ -450,24 +501,25 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
           // Ignore silent refresh errors
         });
     } catch (err) {
-      set({
-        error:
-          err instanceof ApiError
-            ? err.message
-            : '코파일럿 응답 수신 중 오류가 발생했습니다.',
-      });
+      if (controller.signal.aborted) return;
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : '코파일럿 응답 수신 중 오류가 발생했습니다.';
+      set({ error: describeStreamError(message, isOnScreen()) });
     } finally {
+      // A stopped reply must not end the one that was started after it.
       if (activeStreamController === controller) {
         activeStreamController = null;
+        set(STREAM_IDLE);
       }
-      set({ isStreaming: false, streamingContent: '', stageTimeline: [] });
     }
   },
 
   cancelStream() {
     activeStreamController?.abort();
     activeStreamController = null;
-    set({ isStreaming: false, streamingContent: '', stageTimeline: [] });
+    set(STREAM_IDLE);
   },
 
   async executeAction(messageId, opts) {
@@ -478,7 +530,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
         const nextDrift = { ...state.priceDriftByMessageId };
         delete nextDrift[messageId];
         return {
-          messages: replaceMessage(state.messages, res.message),
+          messages: withActionResult(state, res.message),
           priceDriftByMessageId: nextDrift,
           executingMessageId: null,
         };
@@ -529,7 +581,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
         const nextDrift = { ...state.priceDriftByMessageId };
         delete nextDrift[messageId];
         return {
-          messages: replaceMessage(state.messages, res.message),
+          messages: withActionResult(state, res.message),
           priceDriftByMessageId: nextDrift,
           executingMessageId: null,
         };
@@ -550,6 +602,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
     if (!activeId) return;
     try {
       const res = await apiClient.getCopilotSession(activeId);
+      if (get().activeSessionId !== activeId) return;
       set({
         activeSession: res.session,
         messages: res.messages,
@@ -567,6 +620,8 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
   resetState() {
     activeStreamController?.abort();
     activeStreamController = null;
+    sessionLoadSeq += 1;
+    loadingSessionId = null;
     set({
       isOpen: false,
       showSettings: false,
@@ -580,9 +635,7 @@ export const useCopilotStore = create<CopilotState>((set, get) => ({
       activeSession: null,
       messages: [],
       isLoadingSessions: false,
-      isStreaming: false,
-      streamingContent: '',
-      stageTimeline: [],
+      ...STREAM_IDLE,
       executingMessageId: null,
       priceDriftByMessageId: {},
       error: null,

@@ -16,6 +16,8 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
    - 비밀번호 해싱: Node 내장 `crypto.scryptSync` + 16-byte 랜덤 솔트
    - 세션 인증: `HttpOnly`, `SameSite=Lax` JWT 쿠키 (`Authorization: Bearer` 헤더 보조 지원)
    - 인증 남용 방지: 로그인 실패는 이메일당 15분 10회·IP당 15분 30회, 회원가입은 IP당 15분 60회를 넘으면 `429 RATE_LIMITED`(프로세스 메모리 고정 윈도). 로그인은 결과가 나오기 전부터 진행 중인 시도로 집계해 동시 요청으로 한도를 넘을 수 없고, 한도에 닿을 수 있으면 앞선 시도의 결과를 기다리므로 올바른 로그인은 거부하지 않음. 존재하지 않는 이메일도 더미 해시로 동일한 해싱 비용을 들여 응답 시간으로 가입 여부를 추정할 수 없게 함
+   - 리버스 프록시 배포: `TRUST_PROXY`에 적은 프록시가 보낸 `X-Forwarded-For`·`X-Forwarded-Proto`만 신뢰해 실제 클라이언트 IP로 제한을 집계함. 인증 쿠키는 HTTPS 요청이거나 `CLIENT_ORIGIN`이 `https://`이면 `Secure`로 발급
+   - 웹 세션 처리: `401`일 때만 로그아웃으로 보고, 네트워크·서버 오류로 첫 세션 확인에 실패하면 답을 받을 때까지 재시도함. 로그아웃은 서버가 쿠키를 지운 경우에만 완료하며, 실패하면 로그인 상태를 유지하고 알림을 표시함
    - `/ws` 핸드셰이크 Origin 검사: `CLIENT_ORIGIN`·같은 출처만 허용(`production` 외에는 `localhost`/`127.0.0.1` 추가 허용), `Origin` 헤더가 없는 비브라우저 클라이언트는 허용
    - 신규 가입 시 가상 시드 **`10,000.00 USDT`** 자동 지급 + `INITIAL_SEED` 원장 기록
    - 계좌 리셋(`POST /api/account/reset`): 오픈 포지션·미체결 주문 전부 정리 후 `10,000.00 USDT` 초기화, `resetCount` 증가, `lastResetAt` 갱신, `RESET` 원장 기록. 리셋 이후 `GET /api/orders`·`GET /api/trades`·포트폴리오 통계·리더보드 집계는 `createdAt > lastResetAt` 기준의 현재 라운드 내역만 조회하며, `GET /api/account/ledger`는 `INITIAL_SEED`·`RESET` 포함 전체 원장 감사 이력을 유지
@@ -54,9 +56,9 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
 
 ### 2.1 런타임 & 패키지
 - **Node.js**: `v24.x` (`v24.14.1` 검증) / **Package Manager**: `npm` Workspaces (`11.x`, `11.11.0` 검증)
-- **`packages/shared`**: `zod@^3.24.2` *(직접 선언; TypeScript `strict` (`^5.8.3`)는 `tsconfig.base.json` 상속, `typescript` (`^5.8.3`)·`vitest` (`^3.1.2`)·`fast-check` (`^4.11.0`)는 루트 `devDependencies` 호이스팅 사용)*
-- **`apps/server`**: `@crypto-futures-sim/shared@*`, `fastify@^5.3.2`, `@fastify/cors@^11.0.1`, `@fastify/cookie@^11.0.2`, `@fastify/jwt@^9.1.0`, `@fastify/websocket@^11.1.0`, `ws@^8.18.1`, `@prisma/client@^6.6.0`, `dotenv@^16.5.0`, `zod@^3.24.2` / `devDependencies`: `@types/ws@^8.18.1`, `prisma@^6.6.0`, `tsx@^4.19.3` *(테스트는 루트 `devDependencies` 호이스팅 `vitest` (`^3.1.2`) 사용)*
-- **`apps/web`**: `@crypto-futures-sim/shared@*`, `react@^19.1.0`, `react-dom@^19.1.0`, `react-router-dom@^7.5.1`, `lightweight-charts@^4.2.3`, `lucide-react@^0.487.0`, `zustand@^5.0.3` / `devDependencies`: `vite@^7.3.8`, `@vitejs/plugin-react@^4.4.1`, `tailwindcss@^4.1.4`, `@tailwindcss/vite@^4.1.4`, `@types/react@^19.1.2`, `@types/react-dom@^19.1.2`, `@testing-library/react@^16.3.3`, `@testing-library/jest-dom@^8.0.0`, `@testing-library/user-event@^14.6.13`, `jsdom@^29.1.1` *(테스트는 루트 `devDependencies` 호이스팅 `vitest` (`^3.1.2`)·`fast-check` (`^4.11.0`) 사용)*
+- **`packages/shared`**: `zod@^4.6.7` *(직접 선언; TypeScript `strict` (`^5.8.3`)는 `tsconfig.base.json` 상속, `typescript` (`^5.8.3`)·`vitest` (`^5.1.2`)·`fast-check` (`^4.11.0`)는 루트 `devDependencies` 호이스팅 사용)*
+- **`apps/server`**: `@crypto-futures-sim/shared@*`, `fastify@^5.3.2`, `@fastify/cors@^11.0.1`, `@fastify/cookie@^11.0.2`, `@fastify/jwt@^10.2.10`, `@fastify/websocket@^11.1.0`, `ws@^8.18.1`, `@prisma/client@^6.6.0`, `dotenv@^16.5.0`, `zod@^4.6.7` / `devDependencies`: `@types/ws@^8.18.1`, `prisma@^6.6.0`, `tsx@^4.19.3` *(테스트는 루트 `devDependencies` 호이스팅 `vitest` (`^5.1.2`) 사용)*
+- **`apps/web`**: `@crypto-futures-sim/shared@*`, `react@^19.1.0`, `react-dom@^19.1.0`, `react-router-dom@^7.5.1`, `lightweight-charts@^4.2.3`, `lucide-react@^0.487.0`, `zustand@^5.0.3` / `devDependencies`: `vite@^7.3.8`, `@vitejs/plugin-react@^4.4.1`, `tailwindcss@^4.1.4`, `@tailwindcss/vite@^4.1.4`, `@types/react@^19.1.2`, `@types/react-dom@^19.1.2`, `@testing-library/react@^16.3.3`, `@testing-library/jest-dom@^8.0.0`, `@testing-library/user-event@^14.6.13`, `jsdom@^29.1.1` *(테스트는 루트 `devDependencies` 호이스팅 `vitest` (`^5.1.2`)·`fast-check` (`^4.11.0`) 사용)*
 - **Root Dev**: `eslint@^9.25.0`, `@eslint/js@^9.25.0`, `typescript-eslint@^8.31.0`, `eslint-plugin-react-hooks@^5.2.0`, `eslint-plugin-react-refresh@^0.4.20`, `globals@^16.0.0`, `typescript@^5.8.3`, `@types/node@^22.15.0`, `vitest@^3.1.2`, `@vitest/coverage-v8@^3.2.7`, `fast-check@^4.11.0`, `@playwright/test@^1.52.0`, `concurrently@^9.1.2`
 
 ### 2.2 모노레포 폴더 구조
@@ -70,7 +72,7 @@ crypto-futures-sim/
 │   └── pre-commit                   # 커밋 전 guardrail + lint + typecheck 게이트
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                   # GitHub Actions 2-Job 검증 파이프라인
+│       └── ci.yml                   # GitHub Actions 3-Job 검증 파이프라인
 ├── .env.example                     # 환경변수 템플릿 (JWT_SECRET 플레이스홀더 포함)
 ├── .gitignore
 ├── GEMINI.md                        # 아키텍처·코딩·검증 규칙

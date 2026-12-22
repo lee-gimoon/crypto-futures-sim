@@ -43,7 +43,11 @@ export function CopilotDrawer() {
   const sessions = useCopilotStore((s) => s.sessions);
   const activeSessionId = useCopilotStore((s) => s.activeSessionId);
   const messages = useCopilotStore((s) => s.messages);
+  const isLoadingSessions = useCopilotStore((s) => s.isLoadingSessions);
   const isStreaming = useCopilotStore((s) => s.isStreaming);
+  const isStreamingHere = useCopilotStore(
+    (s) => s.isStreaming && s.streamingSessionId === s.activeSessionId,
+  );
   const streamingContent = useCopilotStore((s) => s.streamingContent);
   const stageTimeline = useCopilotStore((s) => s.stageTimeline);
   const executingMessageId = useCopilotStore((s) => s.executingMessageId);
@@ -97,7 +101,7 @@ export function CopilotDrawer() {
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || isStreaming) return;
+    if (!trimmed || isStreaming || isLoadingSessions) return;
     setInput('');
     await sendMessage(trimmed);
   };
@@ -217,7 +221,7 @@ export function CopilotDrawer() {
               data-testid="copilot-message-list"
               className="flex-1 space-y-3 overflow-y-auto overscroll-contain px-3.5 py-3"
             >
-              {messages.length === 0 && !isStreaming && (
+              {messages.length === 0 && !isStreamingHere && (
                 <div className="rounded-xl border border-[#2B3139] bg-[#0B0E11] p-4">
                   <p className="text-xs font-semibold text-[#EAECEF]">
                     무엇을 분석하고 실행할까요?
@@ -232,8 +236,9 @@ export function CopilotDrawer() {
                         key={prompt}
                         type="button"
                         data-testid="copilot-quick-prompt"
+                        disabled={isStreaming || isLoadingSessions}
                         onClick={() => void sendMessage(prompt)}
-                        className="w-full rounded-md border border-[#2B3139] bg-[#1E2329] px-2.5 py-2 text-left text-[11px] text-[#EAECEF] transition hover:border-[#F0B90B]/60 hover:text-[#F0B90B]"
+                        className="w-full rounded-md border border-[#2B3139] bg-[#1E2329] px-2.5 py-2 text-left text-[11px] text-[#EAECEF] transition hover:border-[#F0B90B]/60 hover:text-[#F0B90B] disabled:opacity-40"
                       >
                         {prompt}
                       </button>
@@ -255,7 +260,7 @@ export function CopilotDrawer() {
                 />
               ))}
 
-              {isStreaming && (
+              {isStreamingHere && (
                 <>
                   <div
                     data-testid="copilot-stage-timeline"
@@ -331,7 +336,11 @@ export function CopilotDrawer() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder={`예: ${activeBase} 현재 추세와 롱·숏 진입 타점 분석해 줘`}
+                  placeholder={
+                    isStreaming && !isStreamingHere
+                      ? '다른 대화의 응답을 기다리는 중입니다'
+                      : `예: ${activeBase} 현재 추세와 롱·숏 진입 타점 분석해 줘`
+                  }
                   disabled={isStreaming}
                   className="flex-1 resize-none rounded-lg border border-[#2B3139] bg-[#161A1E] px-3 py-2 text-xs text-[#EAECEF] placeholder-[#848E9C] focus:border-[#F0B90B] focus:outline-none disabled:opacity-60"
                 />
@@ -349,7 +358,7 @@ export function CopilotDrawer() {
                   <button
                     type="submit"
                     data-testid="copilot-send-btn"
-                    disabled={input.trim().length === 0}
+                    disabled={input.trim().length === 0 || isLoadingSessions}
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#F0B90B] text-[#0B0E11] transition hover:bg-[#F0B90B]/90 disabled:opacity-40"
                     title="전송"
                   >

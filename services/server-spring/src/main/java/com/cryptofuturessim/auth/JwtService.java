@@ -120,11 +120,12 @@ public class JwtService {
                 .build();
     }
 
-    public ResponseCookie buildClearCookie() {
+    public ResponseCookie buildClearCookie(boolean secure) {
         return ResponseCookie.from(AUTH_COOKIE_NAME, "")
                 .httpOnly(true)
                 .sameSite("Lax")
                 .path("/")
+                .secure(secure)
                 .maxAge(0)
                 .build();
     }

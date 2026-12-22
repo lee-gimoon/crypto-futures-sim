@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   DEFAULT_LEVERAGE,
   DEFAULT_MARGIN_MODE,
@@ -32,6 +32,8 @@ import {
 export interface AuthRoutesDeps {
   prisma: PrismaClient;
   tradingEngine: TradingEngine;
+  /** Always mark the auth cookie Secure because the site is served over HTTPS. */
+  secureCookies?: boolean;
   /** Overridable for tests; defaults to fresh per-app in-memory limiters. */
   attemptLimiters?: AuthAttemptLimiters;
 }
@@ -52,6 +54,8 @@ export function registerAuthRoutes(
 ): void {
   const { prisma, tradingEngine } = deps;
   const limiters = deps.attemptLimiters ?? createAuthAttemptLimiters();
+  const isSecure = (request: FastifyRequest): boolean =>
+    deps.secureCookies === true || request.protocol === 'https';
 
   app.post('/api/auth/register', async (request, reply) => {
     const input = registerSchema.parse(request.body);
@@ -130,7 +134,7 @@ export function registerAuthRoutes(
       { userId: createdUser.id },
       { expiresIn: JWT_EXPIRES_IN },
     );
-    setAuthCookie(reply, token, request.protocol === 'https');
+    setAuthCookie(reply, token, isSecure(request));
 
     const account = await tradingEngine.getAccountSummary(createdUser.id);
     const body: AuthResponse = {
@@ -184,7 +188,7 @@ export function registerAuthRoutes(
       { userId: user.id },
       { expiresIn: JWT_EXPIRES_IN },
     );
-    setAuthCookie(reply, token, request.protocol === 'https');
+    setAuthCookie(reply, token, isSecure(request));
 
     const account = await tradingEngine.getAccountSummary(user.id);
     const body: AuthResponse = {
@@ -197,8 +201,8 @@ export function registerAuthRoutes(
   app.post(
     '/api/auth/logout',
     { preHandler: [requireAuth] },
-    async (_request, reply) => {
-      clearAuthCookie(reply);
+    async (request, reply) => {
+      clearAuthCookie(reply, isSecure(request));
       const body: LogoutResponse = { ok: true };
       return reply.status(200).send(body);
     },
@@ -211,7 +215,7 @@ export function registerAuthRoutes(
       const userId = request.userId!;
       const user = await prisma.user.findUnique({ where: { id: userId } });
       if (!user) {
-        clearAuthCookie(reply);
+        clearAuthCookie(reply, isSecure(request));
         throw new AppError(401, 'UNAUTHORIZED', '유효하지 않은 사용자 세션입니다.');
       }
 

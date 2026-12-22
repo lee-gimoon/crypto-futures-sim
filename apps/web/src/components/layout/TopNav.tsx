@@ -16,14 +16,16 @@ export function TopNav() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const sessionCheckFailed = useAuthStore((s) => s.sessionCheckFailed);
   const logout = useAuthStore((s) => s.logout);
   const account = useTradingStore((s) => s.account);
   const copilotOpen = useCopilotStore((s) => s.isOpen);
   const toggleCopilot = useCopilotStore((s) => s.toggleDrawer);
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/trade/BTCUSDT');
+    if (await logout()) {
+      navigate('/trade/BTCUSDT');
+    }
   };
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
@@ -105,6 +107,15 @@ export function TopNav() {
           </>
         ) : (
           <div className="flex items-center gap-2">
+            {sessionCheckFailed && (
+              <span
+                role="status"
+                data-testid="session-check-failed"
+                className="text-xs text-[#F0B90B]"
+              >
+                서버 연결 재시도 중...
+              </span>
+            )}
             <Link
               to="/login"
               className="rounded-md px-3 py-1.5 text-xs font-medium text-[#EAECEF] transition hover:bg-[#1E2329]"

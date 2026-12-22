@@ -158,7 +158,7 @@ crypto-futures-sim/
 
 - **로드 우선순위**: `OS 환경 변수` > `services/server-spring/.env` > `저장소 루트 .env` > `application.yml` 기본값
 - **루트 `.env` 키 매핑 규칙 (`DotenvEnvironmentPostProcessor`)**:
-  - 루트 `.env`에서는 `JWT_SECRET`, `MARKET_MODE`, `MOCK_AUTO_TICK`, `ENABLE_TEST_CONTROLS`, `CLIENT_ORIGIN`, `NODE_ENV`만 기본 후보로 읽고, **루트 `.env`의 `PORT`와 `DATABASE_URL`은 의도적으로 무시**합니다(TS 서버와의 포트 4000 / SQLite 경로 충돌 방지).
+  - 루트 `.env`에서는 `JWT_SECRET`, `MARKET_MODE`, `MOCK_AUTO_TICK`, `ENABLE_TEST_CONTROLS`, `CLIENT_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`만 기본 후보로 읽고, **루트 `.env`의 `PORT`와 `DATABASE_URL`은 의도적으로 무시**합니다(TS 서버와의 포트 4000 / SQLite 경로 충돌 방지).
   - `services/server-spring/.env` 또는 OS 환경 변수에서 명시된 `SERVER_PORT` / `SPRING_PORT`, `SPRING_DATASOURCE_URL`은 최우선 적용됩니다.
 
 ### 7.2 환경 변수 명세
@@ -171,6 +171,7 @@ crypto-futures-sim/
 | `MOCK_AUTO_TICK` | `true` | `mock` 또는 `auto` 폴백 시 자동 시뮬레이션 틱 활성화 여부 |
 | `ENABLE_TEST_CONTROLS` | `false` | `true` AND `MARKET_MODE=mock` AND `APP_ENV != production`일 때만 `/api/test/**` 활성화 |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | CORS `Access-Control-Allow-Origin` (`allowCredentials = true`) |
+| `TRUST_PROXY` | *(비어 있음)* | `X-Forwarded-For`·`X-Forwarded-Proto`를 믿을 프록시 주소 (IP·CIDR 또는 `loopback`·`linklocal`·`uniquelocal`, TS 서버와 동일) |
 | `APP_ENV` (fallback `NODE_ENV`) | `development` | `development` \| `test` \| `production` |
 | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/dev;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=FALSE` | H2 DB URL (E2E는 `./data/e2e`, JUnit은 `jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1`) |
 

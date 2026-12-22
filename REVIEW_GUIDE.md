@@ -228,7 +228,7 @@ sequenceDiagram
 > 모의 거래소 MVP 범위에서는 의도된 트레이드오프이지만, **공개 배포·트래픽 증가·실거래 확장 시 우선 점검해야 할 항목**입니다.
 
 1. **복잡도 핫스팟 (Hotspot Files)**: [`apps/server/src/engine/trading-engine.ts`](./apps/server/src/engine/trading-engine.ts) (~1,386줄)와 [`apps/server/src/market/binance-feed.ts`](./apps/server/src/market/binance-feed.ts) (~954줄)는 레포 내 최대 파일입니다([`GEMINI.md`](./GEMINI.md) 권장 기준 300줄 초과). 기능 변경 시 버그가 가장 유입되기 쉬우므로 우선 리뷰 및 분리 후보로 관리합니다.
-2. **리버스 프록시 뒤 HTTPS `Secure` 쿠키**: [`apps/server/src/auth/routes.ts`](./apps/server/src/auth/routes.ts)가 `setAuthCookie(reply, token, request.protocol === 'https')`를 사용하지만, [`apps/server/src/app.ts`](./apps/server/src/app.ts) Fastify 생성자에 `trustProxy`가 설정되어 있지 않습니다. Nginx·ALB·Cloudflare 등 TLS 종단 프록시 뒤 배포 시 `trustProxy` 활성화가 필요합니다.
+2. **리버스 프록시 배포 설정**: HTTPS 프록시(Nginx·ALB·Cloudflare 등) 뒤에 배포할 때는 `CLIENT_ORIGIN`을 실제 `https://` 주소로, `TRUST_PROXY`를 프록시 주소로 설정해야 합니다. `TRUST_PROXY`가 비어 있으면 모든 사용자가 같은 IP로 집계되어 로그인·회원가입 제한을 공유하며, 서버는 시작할 때 경고를 남깁니다.
 3. **WebSocket `Origin` 검증 (CSWSH 심층 방어)**: HTTP API는 `@fastify/cors`로 `CLIENT_ORIGIN`을 제한하지만, [`apps/server/src/ws/ws-server.ts`](./apps/server/src/ws/ws-server.ts)의 `/ws` 업그레이드 핸들러는 쿠키 인증 시 `req.headers.origin` 허용 목록을 별도로 검사하지 않습니다. `SameSite=Lax`가 1차 방어를 하지만 공개 배포 시 명시적 Origin 검증 추가가 권장됩니다.
 4. **인증·주문 Rate Limiting 및 이벤트 루프 부하**: [`apps/server/src/auth/password.ts`](./apps/server/src/auth/password.ts)는 동기 `scryptSync`를 사용하며 로그인/회원가입/주문 API에 별도 Rate Limit이 없습니다. 공개 배포 시 `@fastify/rate-limit` 및 비동기 `crypto.scrypt` 전환을 검토합니다.
 5. **단일 인스턴스 전제 아키텍처**: SQLite 단일 파일 DB와 프로세스 내 메모리 `Map` 기반 [`UserLock`](./apps/server/src/engine/user-lock.ts)은 단일 서버 인스턴스에서만 직렬화를 보장합니다. 수평 확장 시 PostgreSQL + 분산 락(또는 DB 행 잠금 `SELECT ... FOR UPDATE`) 전환이 필요합니다.

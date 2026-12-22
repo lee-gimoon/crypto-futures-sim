@@ -1,9 +1,11 @@
 import { buildApp } from './app.js';
-import { loadConfig } from './config.js';
+import { describeProxyMisconfiguration, loadConfig } from './config.js';
 import { disconnectPrisma } from './db/prisma.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  const proxyWarning = describeProxyMisconfiguration(config);
+  if (proxyWarning) console.warn(`[config] ${proxyWarning}`);
   const app = await buildApp({ config });
 
   let shuttingDown = false;

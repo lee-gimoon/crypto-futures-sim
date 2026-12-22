@@ -17,7 +17,7 @@
 - **포트·DB 완전 분리**:
   - TypeScript 개발 서버는 포트 `4000` + SQLite([`apps/server/prisma/dev.db`](../apps/server/prisma))를 사용합니다.
   - Spring Boot 개발 서버는 포트 `8080` + H2 파일 DB(`services/server-spring/data/dev.mv.db`)를 사용합니다.
-  - Spring의 [`DotenvEnvironmentPostProcessor.java`](../services/server-spring/src/main/java/com/cryptofuturessim/config/DotenvEnvironmentPostProcessor.java)는 루트 `.env`에서 `JWT_SECRET`, `MARKET_MODE`, `MOCK_AUTO_TICK`, `ENABLE_TEST_CONTROLS`, `CLIENT_ORIGIN`, `NODE_ENV`만 허용 목록으로 읽어 재사용하며, **루트 `.env`의 `PORT`와 `DATABASE_URL`은 의도적으로 무시**해 TS와 충돌을 방지합니다.
+  - Spring의 [`DotenvEnvironmentPostProcessor.java`](../services/server-spring/src/main/java/com/cryptofuturessim/config/DotenvEnvironmentPostProcessor.java)는 루트 `.env`에서 `JWT_SECRET`, `MARKET_MODE`, `MOCK_AUTO_TICK`, `ENABLE_TEST_CONTROLS`, `CLIENT_ORIGIN`, `TRUST_PROXY`, `NODE_ENV`만 허용 목록으로 읽어 재사용하며, **루트 `.env`의 `PORT`와 `DATABASE_URL`은 의도적으로 무시**해 TS와 충돌을 방지합니다.
   - Windows에서 `JAVA_HOME`이 전역 환경 변수로 잡혀 있지 않아도 [`scripts/run-spring-server.mjs`](../scripts/run-spring-server.mjs)와 [`scripts/start-spring-e2e-server.mjs`](../scripts/start-spring-e2e-server.mjs)가 `C:\Program Files\Java\jdk-21.0.10`을 자동 감지합니다.
 - **Phase 1 범위 안내**: 거래소 코어(인증 · 시세 · 주문/체결 · 2패스 강제청산 · 펀딩비 · 포트폴리오 · 리더보드 · `/ws` · `/api/test/**`)가 1:1 구현되어 있으며, AI 트레이딩 코파일럿(`/api/copilot/**`)은 Phase 1에서 [`CopilotStubController.java`](../services/server-spring/src/main/java/com/cryptofuturessim/controller/CopilotStubController.java)가 `503 COPILOT_UNAVAILABLE`을 반환합니다(Phase 2 확장 예정).
 

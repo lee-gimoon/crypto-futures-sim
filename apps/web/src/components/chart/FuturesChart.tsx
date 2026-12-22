@@ -80,6 +80,7 @@ export function FuturesChart() {
   const activeSymbol = useMarketStore((s) => s.activeSymbol);
   const activeInterval = useMarketStore((s) => s.activeInterval);
   const candles = useMarketStore((s) => s.candles);
+  const candlesRevision = useMarketStore((s) => s.candlesRevision);
   const lastKlineUpdate = useMarketStore((s) => s.lastKlineUpdate);
   const isLoadingMarket = useMarketStore((s) => s.isLoadingMarket);
   const setIntervalAction = useMarketStore((s) => s.setInterval);
@@ -99,6 +100,7 @@ export function FuturesChart() {
   const priceLinesRef = useRef<ManagedPriceLineMap>(new Map());
   const lastBarTimeRef = useRef<number>(0);
   const loadedSignatureRef = useRef<string>('');
+  const positionedViewRef = useRef<string>('');
 
   useEffect(() => {
     const container = containerRef.current;
@@ -220,6 +222,7 @@ export function FuturesChart() {
       },
     });
     loadedSignatureRef.current = '';
+    positionedViewRef.current = '';
     lastBarTimeRef.current = 0;
     setHoveredCandle(null);
   }, [activeSymbol, activeInterval]);
@@ -243,12 +246,27 @@ export function FuturesChart() {
     const last = sorted[sorted.length - 1];
     if (!first || !last) return;
 
-    const nextSignature = `${activeSymbol}:${activeInterval}:${first.time}:${sorted.length > 1 ? 'batch' : 'single'}`;
+    const view = `${activeSymbol}:${activeInterval}:${sorted.length > 1 ? 'batch' : 'single'}`;
+    const nextSignature = `${view}:${candlesRevision}:${first.time}`;
     if (loadedSignatureRef.current !== nextSignature) {
+      const previousLastTime = lastBarTimeRef.current;
+      const scrollPosition = chart.timeScale().scrollPosition();
       candleSeries.setData(sorted.map(toCandlestickBar));
       volumeSeries.setData(sorted.map(toVolumeBar));
       lastBarTimeRef.current = last.time;
       loadedSignatureRef.current = nextSignature;
+      if (positionedViewRef.current === view) {
+        // Same chart reloaded after a reconnect: keep what the user was looking at.
+        const addedBars = sorted.filter((c) => c.time > previousLastTime).length;
+        chart
+          .timeScale()
+          .scrollToPosition(
+            scrollPosition < 0 ? scrollPosition - addedBars : scrollPosition,
+            false,
+          );
+        return;
+      }
+      positionedViewRef.current = view;
       const initialRange = calculateInitialVisibleRange(sorted.length);
       if (initialRange) {
         chart.timeScale().setVisibleLogicalRange(initialRange);
@@ -256,7 +274,7 @@ export function FuturesChart() {
         chart.timeScale().fitContent();
       }
     }
-  }, [candles, activeSymbol, activeInterval]);
+  }, [candles, candlesRevision, activeSymbol, activeInterval]);
 
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;

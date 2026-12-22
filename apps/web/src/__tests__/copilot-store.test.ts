@@ -284,6 +284,184 @@ describe('useCopilotStore', () => {
     expect(useCopilotStore.getState().messages[0]?.actionStatus).toBe('EXPIRED');
   });
 
+  describe('conversation isolation', () => {
+    const OTHER_SESSION: CopilotSessionSummaryDto = {
+      ...BASE_SESSION,
+      id: 'sess-2',
+      title: '다른 대화',
+    };
+    const otherMessage = makeAssistantMessage({ id: 'other-1', sessionId: 'sess-2' });
+
+    beforeEach(() => {
+      useCopilotStore.setState({
+        sessions: [BASE_SESSION, OTHER_SESSION],
+        activeSessionId: 'sess-1',
+        activeSession: BASE_SESSION,
+      });
+      vi.spyOn(apiClient, 'getCopilotPreferences').mockResolvedValue({
+        preference: BASE_PREF,
+        runtimeSource: 'MOCK_COPILOT',
+        model: 'mock-copilot-v1',
+        rateLimit: { minuteRemaining: 5, dailyRemaining: 59, minuteLimit: 6, dailyLimit: 60 },
+      });
+      vi.spyOn(apiClient, 'getCopilotSession').mockImplementation((id) =>
+        Promise.resolve(
+          id === 'sess-2'
+            ? { session: OTHER_SESSION, messages: [otherMessage] }
+            : { session: BASE_SESSION, messages: [] },
+        ),
+      );
+    });
+
+    function holdStream() {
+      let emit: Parameters<typeof copilotSse.streamCopilotMessage>[0]['onEvent'] = () =>
+        undefined;
+      let finish: () => void = () => undefined;
+      vi.spyOn(copilotSse, 'streamCopilotMessage').mockImplementation(({ onEvent }) => {
+        emit = onEvent;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      });
+      return {
+        emit: (event: Parameters<typeof emit>[0]) => emit(event),
+        finish: () => finish(),
+      };
+    }
+
+    it('does not put a reply into the conversation the user switched to', async () => {
+      const stream = holdStream();
+      const sending = useCopilotStore.getState().sendMessage('BTC 롱 진입');
+      stream.emit({ type: 'text_delta', delta: 'BTC ' });
+
+      await useCopilotStore.getState().selectSession('sess-2');
+      stream.emit({
+        type: 'message',
+        sessionId: 'sess-1',
+        sessionTitle: 'BTC 롱 진입',
+        message: makeAssistantMessage(),
+      });
+      stream.emit({ type: 'done' });
+      stream.finish();
+      await sending;
+
+      const state = useCopilotStore.getState();
+      expect(state.activeSessionId).toBe('sess-2');
+      expect(state.messages).toEqual([otherMessage]);
+      expect(state.activeSession?.title).toBe('다른 대화');
+      expect(state.sessions.find((s) => s.id === 'sess-1')?.title).toBe('BTC 롱 진입');
+    });
+
+    it('does not put an executed card into the conversation the user switched to', async () => {
+      useCopilotStore.setState({ messages: [makeAssistantMessage()] });
+      vi.spyOn(useTradingStore.getState(), 'fetchTradingData').mockResolvedValue(undefined);
+      let finish: () => void = () => undefined;
+      vi.spyOn(apiClient, 'executeCopilotAction').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({
+                message: makeAssistantMessage({ actionStatus: 'EXECUTED' }),
+                account: BASE_ACCOUNT,
+                positions: [BTC_POS],
+                openOrders: [],
+              });
+          }),
+      );
+
+      const executing = useCopilotStore.getState().executeAction('msg-1');
+      await useCopilotStore.getState().selectSession('sess-2');
+      finish();
+      await executing;
+
+      expect(useCopilotStore.getState().messages).toEqual([otherMessage]);
+      expect(useTradingStore.getState().positions).toHaveLength(1);
+    });
+
+    it('shows the conversation picked last when responses arrive out of order', async () => {
+      const resolvers = new Map<string, () => void>();
+      vi.spyOn(apiClient, 'getCopilotSession').mockImplementation(
+        (id) =>
+          new Promise((resolve) => {
+            const session = id === 'sess-2' ? OTHER_SESSION : BASE_SESSION;
+            resolvers.set(id, () => resolve({ session, messages: [] }));
+          }),
+      );
+      const first = useCopilotStore.getState().selectSession('sess-1');
+      const second = useCopilotStore.getState().selectSession('sess-2');
+      resolvers.get('sess-2')?.();
+      await second;
+      resolvers.get('sess-1')?.();
+      await first;
+
+      expect(useCopilotStore.getState().activeSessionId).toBe('sess-2');
+      expect(useCopilotStore.getState().isLoadingSessions).toBe(false);
+    });
+
+    it('includes a reply that finishes while its conversation is being reopened', async () => {
+      const stream = holdStream();
+      const sending = useCopilotStore.getState().sendMessage('BTC 롱 진입');
+      await useCopilotStore.getState().selectSession('sess-2');
+
+      const reply = makeAssistantMessage();
+      const loads: Array<() => void> = [];
+      let saved: CopilotMessageDto[] = [];
+      vi.spyOn(apiClient, 'getCopilotSession').mockImplementation(() => {
+        const messages = saved;
+        return new Promise((resolve) => {
+          loads.push(() => resolve({ session: BASE_SESSION, messages }));
+        });
+      });
+      const reopening = useCopilotStore.getState().selectSession('sess-1');
+      saved = [reply];
+      stream.emit({
+        type: 'message',
+        sessionId: 'sess-1',
+        sessionTitle: 'BTC 롱 진입',
+        message: reply,
+      });
+      stream.finish();
+      await sending;
+      loads.forEach((load) => load());
+      await reopening;
+
+      await vi.waitFor(() => {
+        expect(useCopilotStore.getState().isLoadingSessions).toBe(false);
+      });
+      expect(useCopilotStore.getState().activeSessionId).toBe('sess-1');
+      expect(useCopilotStore.getState().messages).toEqual([reply]);
+    });
+
+    it('a stopped reply does not end the next one', async () => {
+      const firstStream = holdStream();
+      const first = useCopilotStore.getState().sendMessage('첫 질문');
+      const finishFirst = firstStream.finish;
+      useCopilotStore.getState().cancelStream();
+
+      const secondStream = holdStream();
+      const second = useCopilotStore.getState().sendMessage('두 번째 질문');
+      finishFirst();
+      await first;
+      expect(useCopilotStore.getState().isStreaming).toBe(true);
+
+      secondStream.finish();
+      await second;
+      expect(useCopilotStore.getState().isStreaming).toBe(false);
+    });
+
+    it('stops the reply when its conversation is deleted', async () => {
+      vi.spyOn(apiClient, 'deleteCopilotSession').mockResolvedValue({ deletedId: 'sess-1' });
+      const stream = holdStream();
+      const sending = useCopilotStore.getState().sendMessage('BTC 롱 진입');
+      await useCopilotStore.getState().deleteSession('sess-1');
+
+      expect(useCopilotStore.getState().isStreaming).toBe(false);
+      expect(useCopilotStore.getState().activeSessionId).toBe('sess-2');
+      stream.finish();
+      await sending;
+    });
+  });
+
   it('clamps panelWidth within [min, max] bounds and resets to default width', () => {
     useCopilotStore.getState().setPanelWidth(100);
     expect(useCopilotStore.getState().panelWidth).toBe(COPILOT_MIN_WIDTH);

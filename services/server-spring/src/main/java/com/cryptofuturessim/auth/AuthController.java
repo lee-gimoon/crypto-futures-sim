@@ -1,5 +1,6 @@
 package com.cryptofuturessim.auth;
 
+import com.cryptofuturessim.config.AppProperties;
 import com.cryptofuturessim.domain.entity.LedgerEntryEntity;
 import com.cryptofuturessim.domain.entity.UserEntity;
 import com.cryptofuturessim.domain.entity.UserSymbolPreferenceEntity;
@@ -49,6 +50,7 @@ public class AuthController {
     private final TransactionTemplate transactionTemplate;
     private final AccountQueryService accountQueryService;
     private final AuthAttemptLimiter attemptLimiter;
+    private final ClientRequestResolver clientRequests;
 
     public AuthController(
             UserRepository userRepository,
@@ -60,7 +62,8 @@ public class AuthController {
             AccountQueryService accountQueryService
     ) {
         this(userRepository, preferenceRepository, ledgerEntryRepository, passwordService, jwtService,
-                transactionTemplate, accountQueryService, new AuthAttemptLimiter());
+                transactionTemplate, accountQueryService, new AuthAttemptLimiter(),
+                new ClientRequestResolver(new AppProperties()));
     }
 
     @Autowired
@@ -72,8 +75,10 @@ public class AuthController {
             JwtService jwtService,
             TransactionTemplate transactionTemplate,
             AccountQueryService accountQueryService,
-            AuthAttemptLimiter attemptLimiter
+            AuthAttemptLimiter attemptLimiter,
+            ClientRequestResolver clientRequests
     ) {
+        this.clientRequests = clientRequests;
         this.attemptLimiter = attemptLimiter;
         this.userRepository = userRepository;
         this.preferenceRepository = preferenceRepository;
@@ -89,7 +94,7 @@ public class AuthController {
             @Valid @RequestBody AuthDtos.RegisterRequest input,
             HttpServletRequest request
     ) {
-        String ipKey = request.getRemoteAddr();
+        String ipKey = clientRequests.clientIp(request);
         long registerRetry = attemptLimiter.registrationsByIp().tryRecord(ipKey);
         if (registerRetry > 0) {
             throw rateLimited(registerRetry, "회원가입");
@@ -152,7 +157,7 @@ public class AuthController {
         }
 
         String token = jwtService.sign(createdUser.getId());
-        ResponseCookie cookie = jwtService.buildAuthCookie(token, request.isSecure());
+        ResponseCookie cookie = jwtService.buildAuthCookie(token, clientRequests.isSecure(request));
         AuthDtos.AuthResponse body = new AuthDtos.AuthResponse(
                 EngineMapper.toUserDto(createdUser),
                 accountQueryService.buildUserSnapshot(createdUser.getId()).account()
@@ -167,7 +172,7 @@ public class AuthController {
             @Valid @RequestBody AuthDtos.LoginRequest input,
             HttpServletRequest request
     ) {
-        String ipKey = request.getRemoteAddr();
+        String ipKey = clientRequests.clientIp(request);
         String emailKey = input.email();
         long emailRetry = attemptLimiter.loginFailuresByEmail().acquire(emailKey);
         if (emailRetry > 0) {
@@ -196,7 +201,7 @@ public class AuthController {
         }
 
         String token = jwtService.sign(user.getId());
-        ResponseCookie cookie = jwtService.buildAuthCookie(token, request.isSecure());
+        ResponseCookie cookie = jwtService.buildAuthCookie(token, clientRequests.isSecure(request));
         AuthDtos.AuthResponse body = new AuthDtos.AuthResponse(
                 EngineMapper.toUserDto(user),
                 accountQueryService.buildUserSnapshot(user.getId()).account()
@@ -228,8 +233,8 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<AuthDtos.LogoutResponse> logout() {
-        ResponseCookie clearCookie = jwtService.buildClearCookie();
+    public ResponseEntity<AuthDtos.LogoutResponse> logout(HttpServletRequest request) {
+        ResponseCookie clearCookie = jwtService.buildClearCookie(clientRequests.isSecure(request));
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, clearCookie.toString())
                 .body(new AuthDtos.LogoutResponse(true));
@@ -238,6 +243,7 @@ public class AuthController {
     @GetMapping("/me")
     public ResponseEntity<AuthDtos.AuthResponse> me(
             Authentication authentication,
+            HttpServletRequest request,
             HttpServletResponse response
     ) {
         if (authentication == null
@@ -248,7 +254,9 @@ public class AuthController {
 
         UserEntity user = userRepository.findById(userId).orElse(null);
         if (user == null) {
-            response.addHeader(HttpHeaders.SET_COOKIE, jwtService.buildClearCookie().toString());
+            response.addHeader(
+                    HttpHeaders.SET_COOKIE,
+                    jwtService.buildClearCookie(clientRequests.isSecure(request)).toString());
             throw new AppException(401, ApiErrorCode.UNAUTHORIZED, "유효하지 않은 사용자 세션입니다.");
         }
 

@@ -22,4 +22,5 @@ app:
   mock-auto-tick: ${MOCK_AUTO_TICK:true}
   enable-test-controls: ${ENABLE_TEST_CONTROLS:false}
   client-origin: ${CLIENT_ORIGIN:http://localhost:5173}
+  trust-proxy: ${TRUST_PROXY:}
   app-env: ${APP_ENV:${NODE_ENV:development}}

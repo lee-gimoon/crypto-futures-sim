@@ -28,6 +28,7 @@ public class AppProperties implements InitializingBean {
     private boolean mockAutoTick = true;
     private boolean enableTestControls = false;
     private String clientOrigin = "http://localhost:5173";
+    private String trustProxy = "";
     private String appEnv = "development";
 
     @Override
@@ -39,6 +40,7 @@ public class AppProperties implements InitializingBean {
         if (marketMode == null || !VALID_MARKET_MODES.contains(marketMode)) {
             throw new IllegalStateException("MARKET_MODE는 auto, live, mock 중 하나여야 합니다.");
         }
+        TrustedProxies.parse(trustProxy);
     }
 
     public static String validateJwtSecret(String raw) {
@@ -61,6 +63,11 @@ public class AppProperties implements InitializingBean {
 
     public boolean isTestControlsActive() {
         return enableTestControls && "mock".equals(marketMode) && !"production".equals(appEnv);
+    }
+
+    /** The site itself is served over HTTPS, even if a proxy talks to this server over HTTP. */
+    public boolean isHttpsSite() {
+        return clientOrigin != null && clientOrigin.trim().toLowerCase(Locale.ROOT).startsWith("https://");
     }
 
     public int getPort() {
@@ -109,6 +116,14 @@ public class AppProperties implements InitializingBean {
 
     public void setClientOrigin(String clientOrigin) {
         this.clientOrigin = clientOrigin;
+    }
+
+    public String getTrustProxy() {
+        return trustProxy;
+    }
+
+    public void setTrustProxy(String trustProxy) {
+        this.trustProxy = trustProxy;
     }
 
     public String getAppEnv() {

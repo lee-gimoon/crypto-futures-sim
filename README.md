@@ -3,7 +3,7 @@
 ![Version](https://img.shields.io/badge/version-1.1.0-F0B90B?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-22%20%2F%2024%2B-339933?style=flat-square&logo=node.js&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-44%20files%20%C2%B7%20312%20cases-22C55E?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-52%20files%20%C2%B7%20389%20cases-22C55E?style=flat-square)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4%20%C2%B7%20Java%2021-6DB33F?style=flat-square&logo=springboot&logoColor=white)
 
 **Binance USDT-M Futures** 실시간 공개 시세(`BTCUSDT` · `ETHUSDT` · `SOLUSDT`)를 연동한 풀스택 모의 암호화폐 선물 거래소입니다.
@@ -176,6 +176,7 @@ GEMINI_API_KEY="여기에_복사한_키" npm run dev
 | `JWT_SECRET` | *(필수 설정, 기본값 없음)* | JWT 서명 비밀키 (최소 16자 이상, 32자 이상 랜덤 권장; 미설정·플레이스홀더 시 모든 환경에서 시작 거부) |
 | `MARKET_MODE` | `auto` | 시세 모드: `auto`(실시간 우선 + 자동 폴백), `live`(Binance 강제), `mock`(시뮬레이션) |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | CORS 허용 프론트엔드 Origin. `/ws` WebSocket 연결도 이 Origin · 같은 호스트 · Origin 헤더 없는 요청만 허용 (비프로덕션에서는 `localhost` 루프백 추가 허용) — 배포 시 실제 서비스 도메인으로 설정 |
+| `TRUST_PROXY` | *(비어 있음)* | 리버스 프록시 뒤에 배포할 때 신뢰할 프록시 주소(IP·CIDR 또는 `loopback`·`linklocal`·`uniquelocal`, 쉼표 구분). 이 주소에서 온 요청만 `X-Forwarded-For`·`X-Forwarded-Proto`를 믿음. 비워 두면 프록시 뒤의 모든 사용자가 같은 IP로 집계됨. `true`나 `/0`처럼 모두 신뢰하는 값은 거부 |
 | `COPILOT_MODE` | `auto` | AI 코파일럿 모드: `auto`(`MARKET_MODE=mock` 또는 키 미설정 시 Mock 폴백), `live`(Gemini API 필수), `mock`(결정적 Mock) |
 | `GEMINI_API_KEY` | `""` *(선택)* | Google AI Studio 발급 Gemini API 키 (서버 환경 변수 · `.env` 전용, 클라이언트 비노출) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini 2-스텝 파이프라인 모델명 |
@@ -208,7 +209,7 @@ npm run test:regression         # 가드레일 + db:generate + lint + typecheck 
 # Spring Boot 3.4 (Java 21) 코어 백엔드 (Phase 1, 포트 8080 · TS와 병행 실행)
 npm run dev:spring              # Spring Boot(8080, MARKET_MODE=auto) + Web(5173) 병행 개발 서버
 npm run build:spring            # Gradle Wrapper bootJar 빌드 (services/server-spring/dist/libs/*.jar)
-npm run test:spring             # JUnit 5 단위 · 통합 테스트 실행 (11개 파일 · 120개 케이스, 인메모리 H2)
+npm run test:spring             # JUnit 5 단위 · 통합 테스트 실행 (13개 파일 · 146개 케이스, 인메모리 H2)
 npm run test:e2e:spring         # Playwright 코어 E2E 4종 교차 검증 (격리 포트 4002/5175, MARKET_MODE=mock)
 ```
 
@@ -230,7 +231,7 @@ npm run test:e2e:spring         # Playwright 코어 E2E 4종 교차 검증 (격�
 - [docs/TS_VS_SPRING_COMPARISON.md](./docs/TS_VS_SPRING_COMPARISON.md) — TypeScript(Fastify) vs Spring Boot(Java 21) 코어 백엔드 1:1 비교 및 전환 가이드
 - [docs/PROMPT_GUIDE.md](./docs/PROMPT_GUIDE.md) — 상황별 실전 프롬프트 가이드 (`SPEC.md` vs `COPILOT_SPEC.md` 구분 · 기능 추가 · 실데이터 검수 · `ship-pr`)
 - [docs/HARNESS.md](./docs/HARNESS.md) — 하네스 엔지니어링 6대 영역 현황 · 자동화 경계표 · 추후 자동화 백로그
-- [TESTING.md](./TESTING.md) — 전체 테스트 목록(44개 파일 · 312개 케이스 + Spring JUnit 120개) 및 로컬/CI 파이프라인 실행 순서 가이드
+- [TESTING.md](./TESTING.md) — 전체 테스트 목록(52개 파일 · 389개 케이스 + Spring JUnit 146개) 및 로컬/CI 파이프라인 실행 순서 가이드
 - [REVIEW_GUIDE.md](./REVIEW_GUIDE.md) — 에이전틱 엔지니어링 코드 분석 · 고위험 코어 감사 · 검증 하네스 리뷰 가이드
 - [GEMINI.md](./GEMINI.md) — 프로젝트 코딩 규칙 · 하네스 보호 규칙 및 검증 게이트
 - [.agents/skills/run-regression-e2e/SKILL.md](./.agents/skills/run-regression-e2e/SKILL.md) — Windows 환경 회귀 · E2E 테스트 실행 런북

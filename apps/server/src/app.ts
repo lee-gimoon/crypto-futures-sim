@@ -11,7 +11,7 @@ import {
   type HealthResponse,
 } from '@crypto-futures-sim/shared';
 import { registerAuthRoutes } from './auth/routes.js';
-import { loadConfig, type AppConfig } from './config.js';
+import { isHttpsSite, loadConfig, type AppConfig } from './config.js';
 import { CopilotActionExecutor } from './copilot/action-executor.js';
 import { CopilotContextBuilder } from './copilot/context-builder.js';
 import { CopilotService } from './copilot/copilot-service.js';
@@ -111,6 +111,8 @@ export async function buildApp(
 
   const app = Fastify({
     logger: options.logger ?? config.NODE_ENV === 'development',
+    // Only listed proxies may set the client IP and protocol; other X-Forwarded-* is ignored.
+    trustProxy: config.TRUST_PROXY.length > 0 ? config.TRUST_PROXY : false,
   });
 
   app.decorateRequest('userId', null);
@@ -285,7 +287,11 @@ export async function buildApp(
     };
   });
 
-  registerAuthRoutes(app, { prisma, tradingEngine });
+  registerAuthRoutes(app, {
+    prisma,
+    tradingEngine,
+    secureCookies: isHttpsSite(config),
+  });
   registerMarketRoutes(app, marketHub);
   registerAccountRoutes(app, { prisma, tradingEngine });
   registerOrderRoutes(app, { prisma, tradingEngine });
