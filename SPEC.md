@@ -324,6 +324,7 @@ crypto-futures-sim/
    - 계산 공식: `fundingFee = roundUsdt(-sideSign * (roundPrice(symbol, markPrice) * quantity) * fundingRate)` (`LONG = +1`, `SHORT = -1`). `fundingRate > 0`이면 `LONG` 지불(`-`)·`SHORT` 수취(`+`), `fundingRate < 0`이면 `LONG` 수취(`+`)·`SHORT` 지불(`-`). `fundingFee === 0`이면 정산·원장 기록 생략.
    - 정산 주기 및 펀딩비율 스냅샷: 바이낸스 8시간 정시(UTC `00:00`/`08:00`/`16:00`)에 `isLiquidationMonitoringActive() === true`일 때만 실시간 자동 정산하며(`auto` 폴백 및 `live` 연결 끊김 시 일시 중지, 오프라인 미정산 주기 소급 생략), `nextFundingTime` 롤오버 직전 틱의 확정 직전 `fundingRate`를 사용함.
    - 대상 포지션 및 중복 방지: `openedAt <= fundingTime`인 오픈 포지션만 대상이며, `FundingPayment(userId, symbol, fundingTime)` 유니크 제약으로 이중 정산을 원천 차단함.
+   - 사용자별 오류 격리: 한 사용자의 정산 실패는 로그로 남기고 나머지 사용자를 계속 처리하며, 실패한 사용자만 최대 4회(1s → 2s → 4s → 8s) 재시도함. `LiquidationMonitor`도 사용자 단위로 오류를 격리하고 실패한 사용자는 다음 틱에 다시 평가함.
    - 다중 포지션 처리 순서: 수취(`+`) 포지션 → 교차(`CROSS`) 지불 → 격리(`ISOLATED`) 지불 순으로 처리함.
    - 잔고·증거금 반영(`allocateFundingPayment`):
      - **수취(`+`)**: 격리·교차 구분 없이 `walletBalance`에 전액 적립(`isolatedMargin` 유지).
@@ -596,7 +597,11 @@ export interface ApiErrorResponse {
 - **Public Depth WebSocket (`wss://fstream.binance.com/public/stream?streams=...`)**:
   - 3종목 × `@depth20@100ms` = **총 3개 스트림** 분리 구독 (메인 마켓 WS `open` 이후 연결하며 독립 지수 백오프 재연결 수행)
 - **안전 소켓 종료 & 지수 백오프 재연결**:
-  - 타임아웃(`wsConnectTimeoutMs`)·연결 끊김·`stop()` 시 `safeTerminateSocket()`으로 리스너를 정리하고 no-op `'error'` 리스너를 부착해 `CONNECTING` 소켓 종료 시 미처리 `'error'` 크래시를 방지하며, 지수 백오프(`1s → 2s → 4s → ... → 30s`)로 자동 재연결
+  - 타임아웃(`wsConnectTimeoutMs`)·연결 끊김·`stop()` 시 `safeTerminateSocket()`으로 리스너를 정리하고 no-op `'error'` 리스너를 부착해 `CONNECTING` 소켓 종료 시 미처리 `'error'` 크래시를 방지하며, 지수 백오프(`1s → 2s → 4s → ... → 30s`)로 자동 재연결(백오프는 소켓 `open`이 아니라 첫 마크가 수신 시 초기화)
+- **시세 멈춤 감지 & 재동기화**:
+  - 소켓이 열려 있어도 한 종목이라도 마크가가 `staleTimeoutMs`(기본 10초) 동안 오지 않으면 연결 끊김으로 처리합니다(`auto` 폴백 / `live` `DISCONNECTED`). 호가 소켓만 조용하면 호가 소켓만 재연결합니다.
+  - 재연결할 때마다 REST 스냅샷을 다시 받아 마크가·호가·체결·캔들을 교체하고, 다시 받지 못한 타임프레임의 캔들은 비워 요청 시 재조회합니다.
+  - 끊긴 사이 펀딩 시각이 지났고 60초 이내에 복구되면 직전 `nextFundingTime`·`fundingRate`를 유지해 해당 주기를 정상 정산합니다.
 
 ### 6.2 `MARKET_MODE` 동작 정책
 - **`MARKET_MODE=auto` (기본값)**:

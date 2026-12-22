@@ -12,6 +12,7 @@ import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,12 +43,15 @@ public class FundingMonitor {
     private static final int MAX_SETTLED_SLOT_CACHE = 200;
     private static final long LIVE_ROLLOVER_WINDOW_MS = 60_000L;
     private static final long DEFAULT_CHECK_INTERVAL_MS = 1000L;
+    private static final long DEFAULT_RETRY_BASE_DELAY_MS = 1000L;
+    private static final int MAX_SETTLEMENT_RETRIES = 4;
 
     private final PositionRepository positionRepository;
     private final MarketHub marketHub;
     private final UserLock userLock;
     private final FundingSettlementService fundingSettlementService;
     private final long checkIntervalMs;
+    private final long retryBaseDelayMs;
 
     private volatile EngineNotifier notifier;
 
@@ -59,6 +63,7 @@ public class FundingMonitor {
 
     private final Set<String> settledSlots = Collections.newSetFromMap(new LinkedHashMap<>());
     private final Set<CompletableFuture<Void>> activeFutures = ConcurrentHashMap.newKeySet();
+    private final Map<CompletableFuture<Void>, PendingRetry> pendingRetries = new HashMap<>();
     private final Map<SymbolCode, TrackedFundingSlot> lastKnownSlots = new ConcurrentHashMap<>();
 
     private final Consumer<MarketFundingEvent> onFundingEvent;
@@ -81,11 +86,24 @@ public class FundingMonitor {
             FundingSettlementService fundingSettlementService,
             long checkIntervalMs
     ) {
+        this(positionRepository, marketHub, userLock, fundingSettlementService, checkIntervalMs,
+                DEFAULT_RETRY_BASE_DELAY_MS);
+    }
+
+    FundingMonitor(
+            PositionRepository positionRepository,
+            MarketHub marketHub,
+            UserLock userLock,
+            FundingSettlementService fundingSettlementService,
+            long checkIntervalMs,
+            long retryBaseDelayMs
+    ) {
         this.positionRepository = positionRepository;
         this.marketHub = marketHub;
         this.userLock = userLock;
         this.fundingSettlementService = fundingSettlementService;
         this.checkIntervalMs = checkIntervalMs > 0L ? checkIntervalMs : DEFAULT_CHECK_INTERVAL_MS;
+        this.retryBaseDelayMs = retryBaseDelayMs;
         this.onFundingEvent = this::handleFundingEvent;
         this.onTicker = this::handleTicker;
     }
@@ -116,8 +134,12 @@ public class FundingMonitor {
 
     private record BatchSettlement(
             List<AccountDtos.FundingPaymentDto> payments,
-            int liquidatedCount
+            int liquidatedCount,
+            Map<String, RuntimeException> failures
     ) {
+    }
+
+    private record PendingRetry(ScheduledFuture<?> timer, RuntimeException lastError) {
     }
 
     public record SettleFundingNowOptions(
@@ -194,6 +216,13 @@ public class FundingMonitor {
             timerFuture = null;
             schedulerToShutdown = scheduler;
             workerToShutdown = settlementExecutor;
+            // Give up on delayed retries so shutdown does not wait for them
+            pendingRetries.forEach((future, retry) -> {
+                retry.timer().cancel(false);
+                activeFutures.remove(future);
+                future.completeExceptionally(retry.lastError());
+            });
+            pendingRetries.clear();
         }
         marketHub.offFunding(onFundingEvent);
         marketHub.offTicker(onTicker);
@@ -303,34 +332,97 @@ public class FundingMonitor {
             return CompletableFuture.completedFuture(null);
         }
 
+        FundingSettlementService.FundingSettlementTarget target =
+                new FundingSettlementService.FundingSettlementTarget(
+                        ev.symbol(),
+                        Instant.ofEpochMilli(ev.fundingTime()),
+                        ev.fundingRate(),
+                        ev.markPrice()
+                );
         CompletableFuture<Void> future = new CompletableFuture<>();
         synchronized (lifecycleLock) {
             if (!running || settlementExecutor == null || settlementExecutor.isShutdown()) {
                 return CompletableFuture.completedFuture(null);
             }
             activeFutures.add(future);
-            try {
-                settlementExecutor.execute(() -> {
-                    try {
-                        settleTargets(List.of(new FundingSettlementService.FundingSettlementTarget(
-                                ev.symbol(),
-                                Instant.ofEpochMilli(ev.fundingTime()),
-                                ev.fundingRate(),
-                                ev.markPrice()
-                        )));
-                        activeFutures.remove(future);
-                        future.complete(null);
-                    } catch (Throwable ex) {
-                        activeFutures.remove(future);
-                        future.completeExceptionally(ex);
-                    }
-                });
-            } catch (RejectedExecutionException ex) {
-                activeFutures.remove(future);
-                future.completeExceptionally(ex);
-            }
+            submitSettlementLocked(target, null, 0, future);
         }
         return future;
+    }
+
+    private void submitSettlementLocked(
+            FundingSettlementService.FundingSettlementTarget target,
+            List<String> userIds,
+            int attempt,
+            CompletableFuture<Void> future
+    ) {
+        try {
+            settlementExecutor.execute(() -> runSettlementAttempt(target, userIds, attempt, future));
+        } catch (RejectedExecutionException ex) {
+            activeFutures.remove(future);
+            future.completeExceptionally(ex);
+        }
+    }
+
+    /**
+     * A slot is settled only once, so users that failed are retried here. Retrying is safe:
+     * FundingPayment is unique per (userId, symbol, fundingTime).
+     */
+    private void runSettlementAttempt(
+            FundingSettlementService.FundingSettlementTarget target,
+            List<String> userIds,
+            int attempt,
+            CompletableFuture<Void> future
+    ) {
+        List<String> retryUserIds = userIds;
+        RuntimeException error;
+        try {
+            // Never settle against simulated prices if the feed fell back between attempts
+            if (!marketHub.isLiquidationMonitoringActive()) {
+                throw new IllegalStateException("Live market feed unavailable during funding settlement");
+            }
+            BatchSettlement result = settleTargets(List.of(target), userIds);
+            if (result.failures().isEmpty()) {
+                activeFutures.remove(future);
+                future.complete(null);
+                return;
+            }
+            retryUserIds = List.copyOf(result.failures().keySet());
+            error = toSettlementError(result.failures());
+        } catch (RuntimeException ex) {
+            error = ex;
+        } catch (Error ex) {
+            activeFutures.remove(future);
+            future.completeExceptionally(ex);
+            throw ex;
+        }
+
+        synchronized (lifecycleLock) {
+            if (attempt < MAX_SETTLEMENT_RETRIES && running && !scheduler.isShutdown()) {
+                List<String> nextUserIds = retryUserIds;
+                ScheduledFuture<?> timer = scheduler.schedule(() -> {
+                    synchronized (lifecycleLock) {
+                        // stop() already completed the future if the retry is no longer registered
+                        if (pendingRetries.remove(future) != null) {
+                            submitSettlementLocked(target, nextUserIds, attempt + 1, future);
+                        }
+                    }
+                }, retryBaseDelayMs << attempt, TimeUnit.MILLISECONDS);
+                pendingRetries.put(future, new PendingRetry(timer, error));
+                return;
+            }
+        }
+        activeFutures.remove(future);
+        future.completeExceptionally(error);
+    }
+
+    private static RuntimeException toSettlementError(Map<String, RuntimeException> failures) {
+        IllegalStateException error = new IllegalStateException(
+                "Funding settlement failed for " + failures.size() + " user(s): "
+                        + String.join(", ", failures.keySet())
+        );
+        failures.values().forEach(error::addSuppressed);
+        return error;
     }
 
     /**
@@ -356,7 +448,10 @@ public class FundingMonitor {
             ));
         }
 
-        BatchSettlement result = settleTargets(targets);
+        BatchSettlement result = settleTargets(targets, null);
+        if (!result.failures().isEmpty()) {
+            throw toSettlementError(result.failures());
+        }
         return new FundingBatchResult(
                 result.payments().size(),
                 result.liquidatedCount(),
@@ -365,39 +460,50 @@ public class FundingMonitor {
         );
     }
 
-    private BatchSettlement settleTargets(List<FundingSettlementService.FundingSettlementTarget> targets) {
+    private BatchSettlement settleTargets(
+            List<FundingSettlementService.FundingSettlementTarget> targets,
+            List<String> onlyUserIds
+    ) {
         if (targets.isEmpty()) {
-            return new BatchSettlement(List.of(), 0);
+            return new BatchSettlement(List.of(), 0, Map.of());
         }
 
-        List<SymbolCode> targetSymbols = targets.stream()
-                .map(FundingSettlementService.FundingSettlementTarget::symbol)
-                .toList();
-        List<String> posUsers = positionRepository.findDistinctUserIdsBySymbolIn(targetSymbols);
+        List<String> userIds = onlyUserIds != null
+                ? onlyUserIds
+                : positionRepository.findDistinctUserIdsBySymbolIn(targets.stream()
+                        .map(FundingSettlementService.FundingSettlementTarget::symbol)
+                        .toList());
 
         List<AccountDtos.FundingPaymentDto> allPayments = new ArrayList<>();
+        Map<String, RuntimeException> failures = new LinkedHashMap<>();
         int totalLiquidated = 0;
 
-        for (String userId : posUsers) {
-            FundingSettlementService.UserFundingSettlementResult outcome = userLock.withLock(
-                    userId,
-                    () -> fundingSettlementService.settleUserFunding(userId, targets)
-            );
-            if (outcome.mutated()) {
-                allPayments.addAll(outcome.payments());
-                totalLiquidated += outcome.liquidatedCount();
-                EngineNotifier currentNotifier = this.notifier;
-                if (currentNotifier != null) {
-                    if (outcome.snapshot() != null) {
-                        currentNotifier.notifyAccountUpdate(userId, outcome.snapshot());
-                    }
-                    for (EngineNotifier.UserEventPayload ev : outcome.events()) {
-                        currentNotifier.notifyUserEvent(userId, ev);
+        for (String userId : userIds) {
+            try {
+                FundingSettlementService.UserFundingSettlementResult outcome = userLock.withLock(
+                        userId,
+                        () -> fundingSettlementService.settleUserFunding(userId, targets)
+                );
+                if (outcome.mutated()) {
+                    allPayments.addAll(outcome.payments());
+                    totalLiquidated += outcome.liquidatedCount();
+                    EngineNotifier currentNotifier = this.notifier;
+                    if (currentNotifier != null) {
+                        if (outcome.snapshot() != null) {
+                            currentNotifier.notifyAccountUpdate(userId, outcome.snapshot());
+                        }
+                        for (EngineNotifier.UserEventPayload ev : outcome.events()) {
+                            currentNotifier.notifyUserEvent(userId, ev);
+                        }
                     }
                 }
+            } catch (RuntimeException ex) {
+                // One user's failure must not block the others
+                log.error("[FundingMonitor] Settlement failed (user={})", userId, ex);
+                failures.put(userId, ex);
             }
         }
 
-        return new BatchSettlement(allPayments, totalLiquidated);
+        return new BatchSettlement(allPayments, totalLiquidated, failures);
     }
 }

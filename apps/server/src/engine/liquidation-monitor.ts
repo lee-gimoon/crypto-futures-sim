@@ -146,7 +146,15 @@ export class LiquidationMonitor {
     for (const row of posUsers) userIds.add(row.userId);
 
     for (const userId of userIds) {
-      await this.evaluateUserForSymbol(userId, symbol);
+      try {
+        await this.evaluateUserForSymbol(userId, symbol);
+      } catch (err) {
+        // One user's failure must not block the others; the next tick retries this user.
+        console.error(
+          `[LiquidationMonitor] Evaluation failed (user=${userId}, symbol=${symbol}):`,
+          err,
+        );
+      }
     }
   }
 

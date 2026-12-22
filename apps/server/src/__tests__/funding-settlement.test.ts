@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { WebSocketServer } from 'ws';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AuthResponse,
   LedgerResponse,
@@ -611,5 +611,124 @@ describe('Funding Fee Settlement Engine, Routes & Live Rollover', () => {
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => restServer.close(() => resolve()));
     }
+  });
+
+  describe('per-user failure isolation', () => {
+    const fundingTime = Date.now();
+    let hub: MarketHub;
+    let userLock: UserLock;
+    let monitor: FundingMonitor;
+    let failuresLeft: number;
+    let brokenUserId: string | null;
+
+    beforeEach(async () => {
+      hub = new MarketHub({ mode: 'mock', mockOptions: { autoTick: false } });
+      await hub.start();
+      userLock = new UserLock();
+      brokenUserId = null;
+      // Fail whichever user is settled first, `failuresLeft` times
+      const realWithLock = userLock.withLock.bind(userLock);
+      vi.spyOn(userLock, 'withLock').mockImplementation((userId, action) => {
+        brokenUserId ??= userId;
+        if (userId === brokenUserId && failuresLeft > 0) {
+          failuresLeft -= 1;
+          return Promise.reject(new Error('boom'));
+        }
+        return realWithLock(userId, action);
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      monitor = new FundingMonitor({
+        prisma,
+        marketHub: hub,
+        userLock,
+        checkIntervalMs: 60_000,
+        retryBaseDelayMs: 20,
+      });
+      monitor.start();
+
+      for (const name of ['a', 'b', 'c']) {
+        const user = await prisma.user.create({
+          data: {
+            email: `isolate_${name}@test.local`,
+            nickname: `isolate_${name}`,
+            passwordHash: 'hash',
+            walletBalance: 10_000,
+          },
+        });
+        await prisma.position.create({
+          data: {
+            userId: user.id,
+            symbol: 'BTCUSDT',
+            side: 'LONG',
+            marginMode: 'CROSS',
+            leverage: 10,
+            quantity: 0.1,
+            entryPrice: 95_000,
+            isolatedMargin: 0,
+            openedAt: new Date(fundingTime - 10_000),
+          },
+        });
+      }
+    });
+
+    afterEach(async () => {
+      monitor.stop();
+      await monitor.waitForPending().catch(() => undefined);
+      await hub.stop();
+      vi.restoreAllMocks();
+    });
+
+    const emitFunding = () =>
+      hub.emit('funding', {
+        symbol: 'BTCUSDT',
+        fundingTime,
+        fundingRate: 0.001,
+        markPrice: 95_000,
+      });
+
+    it('settles every other user and retries the failed one exactly once per slot', async () => {
+      failuresLeft = 2;
+      emitFunding();
+      await monitor.waitForPending();
+
+      const payments = await prisma.fundingPayment.findMany();
+      expect(payments).toHaveLength(3);
+      expect(new Set(payments.map((p) => p.userId)).size).toBe(3);
+      const wallets = await prisma.user.findMany({ select: { walletBalance: true } });
+      expect(wallets.map((u) => u.walletBalance)).toEqual([9990.5, 9990.5, 9990.5]);
+    });
+
+    it('stops promptly while a retry is waiting', async () => {
+      failuresLeft = Number.POSITIVE_INFINITY;
+      const slow = new FundingMonitor({
+        prisma,
+        marketHub: hub,
+        userLock,
+        checkIntervalMs: 60_000,
+        retryBaseDelayMs: 60_000,
+      });
+      monitor.stop();
+      slow.start();
+      emitFunding();
+      const deadline = Date.now() + 3000;
+      while ((await prisma.fundingPayment.count()) < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await new Promise((r) => setTimeout(r, 50));
+
+      const startedAt = Date.now();
+      slow.stop();
+      await slow.waitForPending().catch(() => undefined);
+      expect(Date.now() - startedAt).toBeLessThan(1000);
+      expect(await prisma.fundingPayment.count()).toBe(2);
+    });
+
+    it('reports failures from the manual trigger after settling the other users', async () => {
+      failuresLeft = 1;
+      await expect(
+        monitor.settleFundingNow({ symbol: 'BTCUSDT', fundingRate: 0.001, fundingTime }),
+      ).rejects.toThrow('Funding settlement failed for 1 user(s)');
+      expect(await prisma.fundingPayment.count()).toBe(2);
+    });
   });
 });

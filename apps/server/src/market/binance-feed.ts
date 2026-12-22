@@ -27,6 +27,9 @@ import {
 const BINANCE_REST_BASE = 'https://fapi.binance.com';
 const BINANCE_MARKET_WS_BASE = 'wss://fstream.binance.com/market/stream?streams=';
 const BINANCE_PUBLIC_WS_BASE = 'wss://fstream.binance.com/public/stream?streams=';
+/** `@markPrice@1s` and `@depth20@100ms` push at least once a second, so 10s of silence means a dead stream. */
+const DEFAULT_STALE_TIMEOUT_MS = 10_000;
+const FUNDING_ROLLOVER_WINDOW_MS = 60_000;
 
 export interface BinanceFeedOptions {
   restBaseUrl?: string;
@@ -34,6 +37,8 @@ export interface BinanceFeedOptions {
   publicWsBaseUrl?: string;
   restTimeoutMs?: number;
   wsConnectTimeoutMs?: number;
+  /** Max silence (per symbol mark price / depth socket) before the stream is dropped and reconnected. */
+  staleTimeoutMs?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,6 +150,7 @@ export class BinanceFeed
   private readonly publicWsBaseUrl: string;
   private readonly restTimeoutMs: number;
   private readonly wsConnectTimeoutMs: number;
+  private readonly staleTimeoutMs: number;
 
   private ws: WebSocket | null = null;
   private depthWs: WebSocket | null = null;
@@ -152,6 +158,10 @@ export class BinanceFeed
   private depthReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private depthReconnectAttempt = 0;
+  private stalenessTimer: ReturnType<typeof setInterval> | null = null;
+  // Local monotonic receipt times: exchange timestamps would misfire on clock skew.
+  private readonly lastMarkPriceAt = new Map<SymbolCode, number>();
+  private lastDepthActivityAt = 0;
   private connected = false;
   private stopped = false;
   private bootstrapped = false;
@@ -167,6 +177,7 @@ export class BinanceFeed
     this.publicWsBaseUrl = options.publicWsBaseUrl ?? BINANCE_PUBLIC_WS_BASE;
     this.restTimeoutMs = options.restTimeoutMs ?? 4500;
     this.wsConnectTimeoutMs = options.wsConnectTimeoutMs ?? 4500;
+    this.staleTimeoutMs = options.staleTimeoutMs ?? DEFAULT_STALE_TIMEOUT_MS;
     this.cache = this.createSkeletonCache();
   }
 
@@ -291,12 +302,23 @@ export class BinanceFeed
           const t = this.cache.tickers[sym];
           t.markPrice = toPositiveNumber(item.markPrice, t.markPrice);
           t.indexPrice = toPositiveNumber(item.indexPrice, t.indexPrice);
-          t.fundingRate = toFiniteNumber(item.lastFundingRate, t.fundingRate);
-          t.nextFundingTime = toPositiveNumber(
+          const ts = toPositiveNumber(item.time, Date.now());
+          const nextFundingTime = toPositiveNumber(
             item.nextFundingTime,
             t.nextFundingTime,
           );
-          t.ts = toPositiveNumber(item.time, Date.now());
+          // A funding slot that rolled over while we were disconnected is kept as-is so
+          // the first live markPrice update still emits its `funding` event.
+          const rolledOverWhileOffline =
+            this.bootstrapped &&
+            t.nextFundingTime > 0 &&
+            nextFundingTime > t.nextFundingTime &&
+            Math.abs(ts - t.nextFundingTime) <= FUNDING_ROLLOVER_WINDOW_MS;
+          if (!rolledOverWhileOffline) {
+            t.fundingRate = toFiniteNumber(item.lastFundingRate, t.fundingRate);
+            t.nextFundingTime = nextFundingTime;
+          }
+          t.ts = ts;
         }
       }
 
@@ -372,7 +394,10 @@ export class BinanceFeed
                 }
               })
               .catch(() => {
-                // Individual interval failure can be fetched on demand later
+                if (this.stopped || this.runEpoch !== epoch || signal.aborted) return;
+                // Drop pre-disconnect candles instead of appending live ones after a gap;
+                // an empty interval is fetched on demand later.
+                this.cache.klines[symbol][interval] = [];
               }),
           );
         }
@@ -411,6 +436,46 @@ export class BinanceFeed
     }
   }
 
+  private startStalenessWatchdog(epoch: number): void {
+    this.stopStalenessWatchdog();
+    const now = performance.now();
+    for (const symbol of SYMBOLS) {
+      this.lastMarkPriceAt.set(symbol, now);
+    }
+    const intervalMs = Math.max(10, Math.min(1000, this.staleTimeoutMs / 4));
+    this.stalenessTimer = setInterval(() => this.checkStaleness(epoch), intervalMs);
+    this.stalenessTimer.unref?.();
+  }
+
+  private stopStalenessWatchdog(): void {
+    if (this.stalenessTimer) {
+      clearInterval(this.stalenessTimer);
+      this.stalenessTimer = null;
+    }
+  }
+
+  /** Detects half-open sockets that stay OPEN without delivering data. */
+  private checkStaleness(epoch: number): void {
+    if (this.stopped || this.runEpoch !== epoch || !this.connected) return;
+    const now = performance.now();
+
+    const staleSymbol = SYMBOLS.find(
+      (symbol) => now - (this.lastMarkPriceAt.get(symbol) ?? 0) > this.staleTimeoutMs,
+    );
+    if (staleSymbol) {
+      this.handleDisconnect(
+        `Binance mark price stale (${staleSymbol}, no update for ${this.staleTimeoutMs}ms)`,
+      );
+      return;
+    }
+
+    if (this.depthWs && now - this.lastDepthActivityAt > this.staleTimeoutMs) {
+      this.safeTerminateSocket(this.depthWs);
+      this.depthWs = null;
+      this.scheduleDepthReconnect(epoch);
+    }
+  }
+
   private safeTerminateSocket(socket: WebSocket | null): void {
     if (!socket) return;
     socket.removeAllListeners();
@@ -429,6 +494,7 @@ export class BinanceFeed
     this.stopped = false;
     this.connected = false;
     this.bootstrapped = false;
+    this.stopStalenessWatchdog();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -522,7 +588,7 @@ export class BinanceFeed
           }
           return;
         }
-        this.reconnectAttempt = 0;
+        this.startStalenessWatchdog(epoch);
         const wasConnected = this.connected;
         this.connected = true;
         if (!wasConnected) {
@@ -590,6 +656,7 @@ export class BinanceFeed
 
     const depthWs = new WebSocket(this.buildPublicStreamUrl());
     this.depthWs = depthWs;
+    this.lastDepthActivityAt = performance.now();
 
     depthWs.on('open', () => {
       if (this.stopped || this.runEpoch !== epoch || this.depthWs !== depthWs) {
@@ -634,6 +701,7 @@ export class BinanceFeed
   }
 
   private handleDisconnect(reason: string): void {
+    this.stopStalenessWatchdog();
     if (this.ws) {
       this.safeTerminateSocket(this.ws);
       this.ws = null;
@@ -666,9 +734,8 @@ export class BinanceFeed
       if (this.stopped || this.runEpoch !== epoch) return;
       void (async () => {
         try {
-          if (!this.bootstrapped) {
-            await this.bootstrapRest(epoch);
-          }
+          // Always resync over REST: cached prices and candles are outdated after a gap.
+          await this.bootstrapRest(epoch);
           if (this.stopped || this.runEpoch !== epoch) return;
           await this.connectWebSocket(epoch);
         } catch {
@@ -704,6 +771,9 @@ export class BinanceFeed
     if (eventType === 'markPriceUpdate' || stream.includes('@markPrice')) {
       const markPrice = parsePositiveNumber(data.p);
       if (markPrice === null) return;
+      this.lastMarkPriceAt.set(symbol, performance.now());
+      // Reset the backoff on real data, so a socket that opens but stays silent keeps backing off.
+      this.reconnectAttempt = 0;
 
       const ticker = this.cache.tickers[symbol];
       const prevNextFundingTime = ticker.nextFundingTime;
@@ -726,7 +796,7 @@ export class BinanceFeed
         this.bootstrapped &&
         prevNextFundingTime > 0 &&
         nextFundingTime > prevNextFundingTime &&
-        Math.abs(ts - prevNextFundingTime) <= 60_000
+        Math.abs(ts - prevNextFundingTime) <= FUNDING_ROLLOVER_WINDOW_MS
       ) {
         this.emit('funding', {
           symbol,
@@ -789,6 +859,7 @@ export class BinanceFeed
       const bids = parseOrderBookLevels(data.b ?? data.bids, 20);
       const asks = parseOrderBookLevels(data.a ?? data.asks, 20);
       if (bids.length === 0 && asks.length === 0) return;
+      this.lastDepthActivityAt = performance.now();
       const ts = pickPositiveNumber(data.E, data.T, Date.now());
       const book: OrderBookDto = { symbol, bids, asks, ts };
       this.cache.orderbooks[symbol] = book;
@@ -884,6 +955,7 @@ export class BinanceFeed
     this.stopped = true;
     this.connected = false;
     this.bootstrapped = false;
+    this.stopStalenessWatchdog();
     this.abortActiveBootstrap();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

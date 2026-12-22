@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,6 +49,10 @@ public class BinanceFeed implements MarketFeed {
     public static final String BINANCE_MARKET_WS_BASE = "wss://fstream.binance.com/market/stream?streams=";
     public static final String BINANCE_PUBLIC_WS_BASE = "wss://fstream.binance.com/public/stream?streams=";
 
+    /** {@code @markPrice@1s} and {@code @depth20@100ms} push at least once a second, so 10s of silence means a dead stream. */
+    static final long DEFAULT_STALE_TIMEOUT_MS = 10_000L;
+    private static final long FUNDING_ROLLOVER_WINDOW_MS = 60_000L;
+
     public record Options(
             String restBaseUrl,
             String wsBaseUrl,
@@ -55,8 +60,22 @@ public class BinanceFeed implements MarketFeed {
             long restTimeoutMs,
             long wsConnectTimeoutMs,
             long reconnectBaseDelayMs,
-            long reconnectMaxDelayMs
+            long reconnectMaxDelayMs,
+            long staleTimeoutMs
     ) {
+        public Options(
+                String restBaseUrl,
+                String wsBaseUrl,
+                String publicWsBaseUrl,
+                long restTimeoutMs,
+                long wsConnectTimeoutMs,
+                long reconnectBaseDelayMs,
+                long reconnectMaxDelayMs
+        ) {
+            this(restBaseUrl, wsBaseUrl, publicWsBaseUrl, restTimeoutMs, wsConnectTimeoutMs,
+                    reconnectBaseDelayMs, reconnectMaxDelayMs, DEFAULT_STALE_TIMEOUT_MS);
+        }
+
         public static Options defaults() {
             return new Options(
                     BINANCE_REST_BASE,
@@ -108,6 +127,11 @@ public class BinanceFeed implements MarketFeed {
     private ScheduledExecutorService reconnectScheduler;
     private ScheduledFuture<?> reconnectTimer;
     private ScheduledFuture<?> depthReconnectTimer;
+    private ScheduledFuture<?> stalenessTimer;
+
+    // Local monotonic receipt times: exchange timestamps would misfire on clock skew.
+    private final Map<SymbolCode, Long> lastMarkPriceNanos = new ConcurrentHashMap<>();
+    private volatile long lastDepthActivityNanos = 0L;
 
     private volatile boolean connected = false;
     private volatile boolean stopped = false;
@@ -294,6 +318,63 @@ public class BinanceFeed implements MarketFeed {
                 depthReconnectTimer.cancel(false);
                 depthReconnectTimer = null;
             }
+            cancelStalenessTimerLocked();
+        }
+    }
+
+    private void cancelStalenessTimerLocked() {
+        if (stalenessTimer != null) {
+            stalenessTimer.cancel(false);
+            stalenessTimer = null;
+        }
+    }
+
+    private void startStalenessWatchdog(long epoch, long wsId) {
+        long now = System.nanoTime();
+        for (SymbolCode symbol : SymbolCode.values()) {
+            lastMarkPriceNanos.put(symbol, now);
+        }
+        lastDepthActivityNanos = now;
+        long intervalMs = Math.max(10L, Math.min(1000L, options.staleTimeoutMs() / 4L));
+        synchronized (timerLock) {
+            cancelStalenessTimerLocked();
+            if (stopped || runEpoch.get() != epoch || activeWsId.get() != wsId) {
+                return;
+            }
+            stalenessTimer = ensureSchedulerLocked().scheduleWithFixedDelay(
+                    () -> checkStaleness(epoch, wsId), intervalMs, intervalMs, TimeUnit.MILLISECONDS
+            );
+        }
+    }
+
+    /** Detects half-open sockets that stay open without delivering data. */
+    private void checkStaleness(long epoch, long wsId) {
+        if (stopped || !connected || runEpoch.get() != epoch || activeWsId.get() != wsId) {
+            return;
+        }
+        long now = System.nanoTime();
+        long staleNanos = TimeUnit.MILLISECONDS.toNanos(options.staleTimeoutMs());
+
+        for (SymbolCode symbol : SymbolCode.values()) {
+            if (now - lastMarkPriceNanos.getOrDefault(symbol, now) > staleNanos) {
+                // Claim the socket first so a concurrent close callback does not disconnect twice
+                if (activeWsId.compareAndSet(wsId, wsId + 1L)) {
+                    handleDisconnect("Binance mark price stale (" + symbol + ", no update for "
+                            + options.staleTimeoutMs() + "ms)");
+                }
+                return;
+            }
+        }
+
+        long depthId = activeDepthWsId.get();
+        boolean depthReconnectPending;
+        synchronized (timerLock) {
+            depthReconnectPending = depthReconnectTimer != null;
+        }
+        if (!depthReconnectPending && now - lastDepthActivityNanos > staleNanos
+                && activeDepthWsId.compareAndSet(depthId, depthId + 1L)) {
+            safeClose(depthWsHandleRef.getAndSet(null));
+            scheduleDepthReconnect(epoch);
         }
     }
 
@@ -389,7 +470,14 @@ public class BinanceFeed implements MarketFeed {
                                 }
                             }
                         } catch (Exception ignored) {
-                            // Individual interval failure can be fetched on demand later
+                            if (stopped || runEpoch.get() != epoch || cancelled.get()) {
+                                return;
+                            }
+                            // Drop pre-disconnect candles instead of appending live ones after a gap;
+                            // an empty interval is fetched on demand later.
+                            synchronized (stateLock) {
+                                klines.get(symbol).put(interval, new ArrayList<>());
+                            }
                         }
                     }, executor));
                 }
@@ -472,7 +560,7 @@ public class BinanceFeed implements MarketFeed {
                     ready.completeExceptionally(new IllegalStateException("BinanceFeed stopped"));
                     return;
                 }
-                reconnectAttempt.set(0);
+                startStalenessWatchdog(epoch, myId);
                 boolean wasConnected = connected;
                 connected = true;
                 if (!wasConnected) {
@@ -557,6 +645,7 @@ public class BinanceFeed implements MarketFeed {
         if (stopped || runEpoch.get() != epoch || !connected) {
             return;
         }
+        lastDepthActivityNanos = System.nanoTime();
         long myId = activeDepthWsId.incrementAndGet();
         safeClose(depthWsHandleRef.getAndSet(null));
 
@@ -623,6 +712,7 @@ public class BinanceFeed implements MarketFeed {
                 depthReconnectTimer.cancel(false);
                 depthReconnectTimer = null;
             }
+            cancelStalenessTimerLocked();
         }
         boolean wasConnected = connected;
         connected = false;
@@ -653,9 +743,8 @@ public class BinanceFeed implements MarketFeed {
                     return;
                 }
                 try {
-                    if (!bootstrapped) {
-                        bootstrapRest(epoch);
-                    }
+                    // Always resync over REST: cached prices and candles are outdated after a gap.
+                    bootstrapRest(epoch);
                     if (stopped || runEpoch.get() != epoch) {
                         return;
                     }
@@ -741,6 +830,9 @@ public class BinanceFeed implements MarketFeed {
         if (markPrice == null) {
             return;
         }
+        lastMarkPriceNanos.put(symbol, System.nanoTime());
+        // Reset the backoff on real data, so a socket that opens but stays silent keeps backing off.
+        reconnectAttempt.set(0);
         MarketFundingEvent fundingEvent = null;
         MarketTickEvent tickEvent;
         MarketTickerDto updated;
@@ -761,7 +853,7 @@ public class BinanceFeed implements MarketFeed {
             );
             tickers.put(symbol, updated);
             if (bootstrapped && prevNextFunding > 0L && nextFunding > prevNextFunding
-                    && Math.abs(ts - prevNextFunding) <= 60_000L) {
+                    && Math.abs(ts - prevNextFunding) <= FUNDING_ROLLOVER_WINDOW_MS) {
                 fundingEvent = new MarketFundingEvent(symbol, prevNextFunding, prevFundingRate, markPrice);
             }
             tickEvent = new MarketTickEvent(symbol, markPrice, updated.lastPrice(), indexPrice, ts);
@@ -822,6 +914,7 @@ public class BinanceFeed implements MarketFeed {
         if (bids.isEmpty() && asks.isEmpty()) {
             return;
         }
+        lastDepthActivityNanos = System.nanoTime();
         long ts = (long) pickPositive(data.get("E"), data.get("T"), System.currentTimeMillis());
         OrderBookDto book = new OrderBookDto(symbol, bids, asks, ts);
         synchronized (stateLock) {
@@ -948,6 +1041,14 @@ public class BinanceFeed implements MarketFeed {
                 continue;
             }
             MarketTickerDto t = tickers.get(sym);
+            long ts = (long) toPositive(item.get("time"), System.currentTimeMillis());
+            long nextFunding = (long) toPositive(item.get("nextFundingTime"), t.nextFundingTime());
+            // A funding slot that rolled over while we were disconnected is kept as-is so
+            // the first live markPrice update still emits its funding event.
+            boolean rolledOverWhileOffline = bootstrapped
+                    && t.nextFundingTime() > 0L
+                    && nextFunding > t.nextFundingTime()
+                    && Math.abs(ts - t.nextFundingTime()) <= FUNDING_ROLLOVER_WINDOW_MS;
             tickers.put(sym, new MarketTickerDto(
                     sym,
                     t.lastPrice(),
@@ -959,9 +1060,11 @@ public class BinanceFeed implements MarketFeed {
                     t.low24h(),
                     t.volume24h(),
                     t.quoteVolume24h(),
-                    toFinite(item.get("lastFundingRate"), t.fundingRate()),
-                    (long) toPositive(item.get("nextFundingTime"), t.nextFundingTime()),
-                    (long) toPositive(item.get("time"), System.currentTimeMillis())
+                    rolledOverWhileOffline
+                            ? t.fundingRate()
+                            : toFinite(item.get("lastFundingRate"), t.fundingRate()),
+                    rolledOverWhileOffline ? t.nextFundingTime() : nextFunding,
+                    ts
             ));
         }
     }

@@ -23,6 +23,8 @@ export interface FundingMonitorDeps {
   userLock: UserLock;
   notifier?: EngineNotifier;
   checkIntervalMs?: number;
+  /** First retry delay for users whose scheduled settlement failed; doubles on each retry. */
+  retryBaseDelayMs?: number;
 }
 
 export interface SettleFundingNowOptions {
@@ -46,18 +48,33 @@ interface TrackedFundingSlot {
 
 const MAX_SETTLED_SLOT_CACHE = 200;
 const LIVE_ROLLOVER_WINDOW_MS = 60_000;
+const MAX_SETTLEMENT_RETRIES = 4;
+
+interface FundingSettlementFailure {
+  userId: string;
+  error: unknown;
+}
+
+function toSettlementError(failures: FundingSettlementFailure[]): AggregateError {
+  return new AggregateError(
+    failures.map((f) => f.error),
+    `Funding settlement failed for ${failures.length} user(s): ${failures.map((f) => f.userId).join(', ')}`,
+  );
+}
 
 export class FundingMonitor {
   private readonly prisma: PrismaClient;
   private readonly marketHub: MarketHub;
   private readonly userLock: UserLock;
   private readonly checkIntervalMs: number;
+  private readonly retryBaseDelayMs: number;
   private notifier: EngineNotifier | undefined;
 
   private running = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly settledSlots = new Set<string>();
   private readonly activePromises = new Set<Promise<void>>();
+  private readonly retryWakeups = new Set<() => void>();
   private readonly lastKnownSlots = new Map<SymbolCode, TrackedFundingSlot>();
 
   private readonly onFundingEvent = (ev: MarketFundingEvent): void => {
@@ -83,6 +100,7 @@ export class FundingMonitor {
     this.userLock = deps.userLock;
     this.notifier = deps.notifier;
     this.checkIntervalMs = deps.checkIntervalMs ?? 1000;
+    this.retryBaseDelayMs = deps.retryBaseDelayMs ?? 1000;
   }
 
   setNotifier(notifier: EngineNotifier): void {
@@ -118,6 +136,8 @@ export class FundingMonitor {
       clearInterval(this.timer);
       this.timer = null;
     }
+    // Cut pending retry delays short so shutdown does not wait for them
+    for (const wake of [...this.retryWakeups]) wake();
   }
 
   async waitForPending(): Promise<void> {
@@ -179,14 +199,12 @@ export class FundingMonitor {
       return Promise.resolve();
     }
 
-    const task = this.settleTargets([
-      {
-        symbol: ev.symbol,
-        fundingTime: new Date(ev.fundingTime),
-        fundingRate: ev.fundingRate,
-        markPrice: ev.markPrice,
-      },
-    ]).then(() => undefined);
+    const task = this.settleSlotWithRetry({
+      symbol: ev.symbol,
+      fundingTime: new Date(ev.fundingTime),
+      fundingRate: ev.fundingRate,
+      markPrice: ev.markPrice,
+    });
 
     this.activePromises.add(task);
     void task
@@ -197,6 +215,44 @@ export class FundingMonitor {
         // Errors handled by callers
       });
     return task;
+  }
+
+  private waitForRetry(delayMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      const wake = (): void => {
+        clearTimeout(timer);
+        this.retryWakeups.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, delayMs);
+      this.retryWakeups.add(wake);
+    });
+  }
+
+  /**
+   * A slot is settled only once, so users that failed are retried here. Retrying is safe:
+   * `FundingPayment` is unique per (userId, symbol, fundingTime).
+   */
+  private async settleSlotWithRetry(target: FundingSettlementTarget): Promise<void> {
+    let userIds: string[] | undefined;
+    for (let attempt = 0; ; attempt += 1) {
+      let error: unknown;
+      try {
+        // Never settle against simulated prices if the feed fell back between attempts
+        if (!this.marketHub.isLiquidationMonitoringActive()) {
+          throw new Error('Live market feed unavailable during funding settlement retry');
+        }
+        const { failures } = await this.settleTargets([target], userIds);
+        if (failures.length === 0) return;
+        userIds = failures.map((f) => f.userId);
+        error = toSettlementError(failures);
+      } catch (err) {
+        error = err;
+      }
+      if (attempt >= MAX_SETTLEMENT_RETRIES || !this.running) throw error;
+      await this.waitForRetry(this.retryBaseDelayMs * 2 ** attempt);
+      if (!this.running) throw error;
+    }
   }
 
   /**
@@ -223,6 +279,9 @@ export class FundingMonitor {
     });
 
     const result = await this.settleTargets(targets);
+    if (result.failures.length > 0) {
+      throw toSettlementError(result.failures);
+    }
     return {
       settledCount: result.payments.length,
       liquidatedCount: result.liquidatedCount,
@@ -231,45 +290,61 @@ export class FundingMonitor {
     };
   }
 
-  private async settleTargets(targets: FundingSettlementTarget[]): Promise<{
-    payments: FundingPaymentDto[];
-    liquidatedCount: number;
-  }> {
-    if (targets.length === 0) {
-      return { payments: [], liquidatedCount: 0 };
-    }
-
-    const targetSymbols = targets.map((t) => t.symbol);
-    const posUsers = await this.prisma.position.findMany({
-      where: { symbol: { in: targetSymbols } },
+  private async findUserIdsWithPositions(symbols: SymbolCode[]): Promise<string[]> {
+    const rows = await this.prisma.position.findMany({
+      where: { symbol: { in: symbols } },
       distinct: ['userId'],
       select: { userId: true },
     });
+    return rows.map((row) => row.userId);
+  }
+
+  private async settleTargets(
+    targets: FundingSettlementTarget[],
+    onlyUserIds?: string[],
+  ): Promise<{
+    payments: FundingPaymentDto[];
+    liquidatedCount: number;
+    failures: FundingSettlementFailure[];
+  }> {
+    if (targets.length === 0) {
+      return { payments: [], liquidatedCount: 0, failures: [] };
+    }
+
+    const userIds =
+      onlyUserIds ?? (await this.findUserIdsWithPositions(targets.map((t) => t.symbol)));
 
     const allPayments: FundingPaymentDto[] = [];
     let totalLiquidated = 0;
+    const failures: FundingSettlementFailure[] = [];
 
-    for (const row of posUsers) {
-      const userId = row.userId;
-      const outcome = await this.userLock.withLock(userId, () =>
-        settleUserFunding(this.prisma, this.marketHub, userId, targets),
-      );
+    for (const userId of userIds) {
+      try {
+        const outcome = await this.userLock.withLock(userId, () =>
+          settleUserFunding(this.prisma, this.marketHub, userId, targets),
+        );
 
-      if (outcome.mutated) {
-        allPayments.push(...outcome.payments);
-        totalLiquidated += outcome.liquidatedCount;
-        if (outcome.snapshot) {
-          this.notifier?.notifyAccountUpdate(userId, outcome.snapshot);
+        if (outcome.mutated) {
+          allPayments.push(...outcome.payments);
+          totalLiquidated += outcome.liquidatedCount;
+          if (outcome.snapshot) {
+            this.notifier?.notifyAccountUpdate(userId, outcome.snapshot);
+          }
+          for (const ev of outcome.events) {
+            this.notifier?.notifyUserEvent(userId, ev);
+          }
         }
-        for (const ev of outcome.events) {
-          this.notifier?.notifyUserEvent(userId, ev);
-        }
+      } catch (error) {
+        // One user's failure must not block the others
+        console.error(`[FundingMonitor] Settlement failed (user=${userId}):`, error);
+        failures.push({ userId, error });
       }
     }
 
     return {
       payments: allPayments,
       liquidatedCount: totalLiquidated,
+      failures,
     };
   }
 }

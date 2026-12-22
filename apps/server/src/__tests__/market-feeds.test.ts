@@ -1996,4 +1996,192 @@ describe('M2 resilience: Binance WS safe termination, auto fallback pricing, liv
       await harness.close();
     }
   }, 15_000);
+
+  describe('stale stream detection & resync after a gap', () => {
+    const symbols: SymbolCode[] = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
+
+    function sendMark(
+      harness: LocalWsHarness,
+      symbol: SymbolCode,
+      price: number,
+      extra: Record<string, unknown> = {},
+    ): void {
+      for (const client of harness.marketClients) {
+        client.send(
+          JSON.stringify({
+            stream: `${symbol.toLowerCase()}@markPrice@1s`,
+            data: { e: 'markPriceUpdate', s: symbol, p: String(price), E: Date.now(), ...extra },
+          }),
+        );
+      }
+    }
+
+    function sendDepth(harness: LocalWsHarness): void {
+      for (const client of harness.publicClients) {
+        client.send(
+          JSON.stringify({
+            stream: 'btcusdt@depth20@100ms',
+            data: { e: 'depthUpdate', s: 'BTCUSDT', E: Date.now(), b: [['1', '1']], a: [['2', '1']] },
+          }),
+        );
+      }
+    }
+
+    function feedOptions(harness: LocalWsHarness, staleTimeoutMs?: number) {
+      return {
+        restBaseUrl: `http://127.0.0.1:${harness.port}`,
+        wsBaseUrl: `ws://127.0.0.1:${harness.port}/market/stream?streams=`,
+        publicWsBaseUrl: `ws://127.0.0.1:${harness.port}/public/stream?streams=`,
+        wsConnectTimeoutMs: 1000,
+        ...(staleTimeoutMs !== undefined ? { staleTimeoutMs } : {}),
+      };
+    }
+
+    it('drops an open but silent stream (even for a single symbol), stops trading, and resyncs prices on reconnect', async () => {
+      stubBinanceRestFetch(62000);
+      const harness = await createLocalWsHarness({ upgradeMarket: true, upgradePublic: true });
+      const hub = new MarketHub({ mode: 'live', binanceOptions: feedOptions(harness, 400) });
+      const reasons: Array<string | undefined> = [];
+      hub.on('statusChange', (ev) => {
+        if (ev.feedSource === 'DISCONNECTED') reasons.push(ev.reason);
+      });
+      let live = symbols;
+      const pump = setInterval(() => {
+        for (const symbol of live) sendMark(harness, symbol, 62000);
+        sendDepth(harness);
+      }, 50);
+
+      try {
+        await hub.start();
+        await new Promise((r) => setTimeout(r, 900));
+        expect(reasons).toEqual([]);
+        expect(hub.isReadyForTrading()).toBe(true);
+
+        // BTC goes silent while the socket stays open and other symbols keep updating
+        stubBinanceRestFetch(58000);
+        live = ['ETHUSDT', 'SOLUSDT'];
+        await waitForCondition(() => hub.getFeedSource() === 'DISCONNECTED');
+        expect(reasons[0]).toContain('BTCUSDT');
+        expect(hub.isReadyForTrading()).toBe(false);
+        expect(hub.isLiquidationMonitoringActive()).toBe(false);
+
+        live = [];
+        await waitForCondition(() => hub.getFeedSource() === 'BINANCE_LIVE', 3000);
+        expect(hub.getMarkPrice('BTCUSDT')).toBe(58000);
+      } finally {
+        clearInterval(pump);
+        await hub.stop();
+        await harness.close();
+      }
+    });
+
+    it('reconnects only the depth socket when the order book goes silent', async () => {
+      stubBinanceRestFetch(62000);
+      const harness = await createLocalWsHarness({ upgradeMarket: true, upgradePublic: true });
+      const feed = new BinanceFeed(feedOptions(harness, 300));
+      const statuses: FeedStatusChangeEvent[] = [];
+      feed.on('statusChange', (ev) => statuses.push(ev));
+      const pump = setInterval(() => {
+        for (const symbol of symbols) sendMark(harness, symbol, 62000);
+      }, 50);
+      const depthConnects = () =>
+        harness.upgradeEvents.filter((ev) => ev.url.startsWith('/public/stream')).length;
+
+      try {
+        await feed.start();
+        await waitForCondition(() => depthConnects() >= 2, 3000);
+        expect(statuses.filter((s) => !s.connected)).toEqual([]);
+        expect(
+          harness.upgradeEvents.filter((ev) => ev.url.startsWith('/market/stream')),
+        ).toHaveLength(1);
+      } finally {
+        clearInterval(pump);
+        await feed.stop();
+        await harness.close();
+      }
+    });
+
+    it('replaces candles after a reconnect and drops intervals that could not be refetched', async () => {
+      let candleTime = 1_700_000_000;
+      let fail5m = false;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input);
+          if (fail5m && url.includes('interval=5m')) {
+            return { ok: false, status: 500, json: async () => ({}) };
+          }
+          const payload = url.includes('/fapi/v1/klines')
+            ? [[candleTime * 1000, '1', '2', '1', '2', '10']]
+            : buildBinanceRestPayload(url);
+          return { ok: true, status: 200, json: async () => payload };
+        }),
+      );
+      const harness = await createLocalWsHarness({ upgradeMarket: true, upgradePublic: true });
+      const feed = new BinanceFeed(feedOptions(harness));
+
+      try {
+        await feed.start();
+        expect(feed.getKlines('BTCUSDT', '1m').map((k) => k.time)).toEqual([1_700_000_000]);
+        expect(feed.getKlines('BTCUSDT', '5m')).toHaveLength(1);
+
+        candleTime = 1_700_003_600;
+        fail5m = true;
+        for (const client of harness.marketClients) client.terminate();
+        await waitForCondition(() => !feed.isConnected());
+        await waitForCondition(() => feed.isConnected(), 3000);
+
+        expect(feed.getKlines('BTCUSDT', '1m').map((k) => k.time)).toEqual([1_700_003_600]);
+        expect(feed.getKlines('BTCUSDT', '5m')).toEqual([]);
+      } finally {
+        await feed.stop();
+        await harness.close();
+      }
+    });
+
+    it('still emits the funding event when the slot rolls over during a short disconnect', async () => {
+      const fundingTime = Date.now() + 500;
+      const nextSlot = fundingTime + 8 * 3600_000;
+      let rolledOver = false;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input);
+          const payload = url.includes('/fapi/v1/premiumIndex')
+            ? symbols.map((symbol) => ({
+                symbol,
+                markPrice: '62000',
+                indexPrice: '62000',
+                lastFundingRate: rolledOver ? '0.0001' : '0.002',
+                nextFundingTime: rolledOver ? nextSlot : fundingTime,
+                time: Date.now(),
+              }))
+            : buildBinanceRestPayload(url);
+          return { ok: true, status: 200, json: async () => payload };
+        }),
+      );
+      const harness = await createLocalWsHarness({ upgradeMarket: true, upgradePublic: true });
+      const feed = new BinanceFeed(feedOptions(harness));
+      const events: Array<{ fundingTime: number; fundingRate: number }> = [];
+      feed.on('funding', (ev) => events.push(ev));
+
+      try {
+        await feed.start();
+        rolledOver = true;
+        for (const client of harness.marketClients) client.terminate();
+        await waitForCondition(() => !feed.isConnected());
+        await waitForCondition(() => feed.isConnected() && harness.marketClients.size === 1, 3000);
+
+        sendMark(harness, 'BTCUSDT', 62100, { r: '0.0001', T: nextSlot });
+        sendMark(harness, 'BTCUSDT', 62100, { r: '0.0001', T: nextSlot });
+        await waitForCondition(() => feed.getTicker('BTCUSDT').nextFundingTime === nextSlot);
+        await new Promise((r) => setTimeout(r, 50));
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ fundingTime, fundingRate: 0.002 });
+      } finally {
+        await feed.stop();
+        await harness.close();
+      }
+    });
+  });
 });
