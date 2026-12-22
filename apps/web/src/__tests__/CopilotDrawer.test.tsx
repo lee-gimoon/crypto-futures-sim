@@ -102,6 +102,7 @@ describe('CopilotDrawer auto-scroll & quick prompts', () => {
       isOpen: true,
       bootstrapped: true,
       isStreaming: true,
+      streamingSessionId: 'sess-1',
       streamingContent: '1. **[실시간 분석]** 현재 **ETH** 추세 점검 중',
       stageTimeline: [
         { stage: 'MARKET_DATA', label: 'ETHUSDT 실시간 시세·기술지표 수집 중...' },
@@ -119,5 +120,16 @@ describe('CopilotDrawer auto-scroll & quick prompts', () => {
     expect(streamingBubble).toHaveTextContent('응답 작성 중');
     expect(streamingBubble.querySelector('strong')).toHaveTextContent('[실시간 분석]');
     expect(streamingBubble.textContent).not.toContain('**');
+
+    // The same reply must not show up after switching to another conversation.
+    act(() => {
+      useCopilotStore.setState({ activeSessionId: 'sess-2', messages: [] });
+    });
+    expect(screen.queryByTestId('copilot-streaming-message')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('copilot-stage-timeline')).not.toBeInTheDocument();
+    expect(screen.getByTestId('copilot-input')).toHaveAttribute(
+      'placeholder',
+      '다른 대화의 응답을 기다리는 중입니다',
+    );
   });
 });

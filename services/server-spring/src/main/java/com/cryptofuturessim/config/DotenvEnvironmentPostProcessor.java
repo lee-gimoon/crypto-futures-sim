@@ -31,6 +31,7 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
             "MOCK_AUTO_TICK",
             "ENABLE_TEST_CONTROLS",
             "CLIENT_ORIGIN",
+            "TRUST_PROXY",
             "NODE_ENV"
     );
 

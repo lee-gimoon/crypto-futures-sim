@@ -85,10 +85,11 @@ export function setAuthCookie(
   });
 }
 
-export function clearAuthCookie(reply: FastifyReply): void {
+export function clearAuthCookie(reply: FastifyReply, isHttps = false): void {
   reply.clearCookie(AUTH_COOKIE_NAME, {
     path: '/',
     httpOnly: true,
     sameSite: 'lax',
+    secure: isHttps,
   });
 }

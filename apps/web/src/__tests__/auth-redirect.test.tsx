@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountSummaryDto, UserDto } from '@crypto-futures-sim/shared';
 import { ProtectedRoute } from '../components/common/ProtectedRoute';
+import { ToastContainer } from '../components/common/ToastContainer';
 import { TopNav } from '../components/layout/TopNav';
 import { ApiError, apiClient } from '../lib/api-client';
 import { DEFAULT_AUTH_REDIRECT, resolveRedirectTarget } from '../lib/auth-redirect';
@@ -324,6 +325,69 @@ describe('auth redirect preservation & sanitization (#11.8)', () => {
     expect(await screen.findByTestId('route-portfolio')).toHaveTextContent(
       '/portfolio?tab=ledger#top',
     );
+  });
+
+  it('stays on the page with a waiting notice while the server is unreachable', async () => {
+    vi.spyOn(useTradingStore.getState(), 'fetchTradingData').mockResolvedValue(undefined);
+    useAuthStore.getState().resetStore();
+    const getMe = vi
+      .spyOn(apiClient, 'getMe')
+      .mockRejectedValue(new ApiError(0, 'NETWORK_ERROR', '서버와 연결할 수 없습니다.'));
+
+    render(
+      <MemoryRouter initialEntries={['/portfolio']}>
+        <TopNav />
+        <Routes>
+          <Route
+            path="/portfolio"
+            element={
+              <ProtectedRoute>
+                <LocationProbe label="portfolio" />
+              </ProtectedRoute>
+            }
+          />
+          <Route path="/login" element={<LoginPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      await useAuthStore.getState().fetchMe();
+    });
+    expect(screen.getByText(/다시 시도하고 있습니다/)).toBeInTheDocument();
+    expect(screen.getByTestId('session-check-failed')).toBeInTheDocument();
+    expect(screen.queryByTestId('auth-submit-btn')).not.toBeInTheDocument();
+
+    getMe.mockResolvedValue({ user: MOCK_USER, account: MOCK_ACCOUNT });
+    await act(async () => {
+      await useAuthStore.getState().fetchMe();
+    });
+    expect(screen.getByTestId('route-portfolio')).toBeInTheDocument();
+  });
+
+  it('stays on the current page when logging out fails', async () => {
+    const user = userEvent.setup();
+    useAuthStore.setState({ user: MOCK_USER, isAuthenticated: true });
+    vi.spyOn(apiClient, 'logout').mockRejectedValue(
+      new ApiError(502, 'INTERNAL_ERROR', 'Bad Gateway'),
+    );
+    render(
+      <MemoryRouter initialEntries={['/portfolio']}>
+        <TopNav />
+        <ToastContainer />
+        <Routes>
+          <Route path="/portfolio" element={<LocationProbe label="portfolio" />} />
+          <Route path="/trade/:symbol" element={<LocationProbe label="trade" />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByTestId('logout-btn'));
+
+    expect(await screen.findByTestId('toast-error')).toHaveTextContent(
+      '로그아웃하지 못했습니다',
+    );
+    expect(screen.getByTestId('route-portfolio')).toBeInTheDocument();
+    expect(screen.getByTestId('logout-btn')).toBeInTheDocument();
   });
 
   it('clears state.from when navigating via TopNav Login link so login redirects to /trade/BTCUSDT', async () => {

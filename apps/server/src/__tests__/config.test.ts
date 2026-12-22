@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from '../config.js';
+import { describeProxyMisconfiguration, loadConfig } from '../config.js';
 
 function makeCleanEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
@@ -93,5 +93,42 @@ describe('loadConfig JWT_SECRET hardening', () => {
       makeCleanEnv({ NODE_ENV: 'test', JWT_SECRET: e2eSecret }),
     );
     expect(cfg.JWT_SECRET).toBe(e2eSecret);
+  });
+
+  it('accepts proxy addresses in TRUST_PROXY and rejects values that trust everyone', () => {
+    const secret = 'valid-secret-value-1234567890-abcdef';
+    const load = (value?: string) =>
+      loadConfig(
+        makeCleanEnv({
+          JWT_SECRET: secret,
+          ...(value === undefined ? {} : { TRUST_PROXY: value }),
+        }),
+      ).TRUST_PROXY;
+
+    expect(load()).toEqual([]);
+    expect(load(' ')).toEqual([]);
+    expect(load('loopback, 10.0.0.0/8,2001:db8::1')).toEqual([
+      'loopback',
+      '10.0.0.0/8',
+      '2001:db8::1',
+    ]);
+    for (const bad of ['true', '1', '*', '0.0.0.0/0', '::/0', '10.0.0.0/33', '10.0.0/8', 'proxy.local']) {
+      expect(() => load(bad), bad).toThrow(/TRUST_PROXY/);
+    }
+  });
+
+  it('warns when an HTTPS site has no trusted proxy', () => {
+    expect(
+      describeProxyMisconfiguration({ CLIENT_ORIGIN: 'https://sim.example', TRUST_PROXY: [] }),
+    ).toContain('TRUST_PROXY');
+    expect(
+      describeProxyMisconfiguration({
+        CLIENT_ORIGIN: 'https://sim.example',
+        TRUST_PROXY: ['loopback'],
+      }),
+    ).toBeNull();
+    expect(
+      describeProxyMisconfiguration({ CLIENT_ORIGIN: 'http://localhost:5173', TRUST_PROXY: [] }),
+    ).toBeNull();
   });
 });
