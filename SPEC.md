@@ -15,7 +15,7 @@ Binance USDT-M Futures의 공개 실시간 시세(`BTCUSDT`, `ETHUSDT`, `SOLUSDT
    - 이메일 · 비밀번호 · 닉네임 회원가입 / 로그인 / 로그아웃 / 세션 조회(`GET /api/auth/me`)
    - 비밀번호 해싱: Node 내장 `crypto.scryptSync` + 16-byte 랜덤 솔트
    - 세션 인증: `HttpOnly`, `SameSite=Lax` JWT 쿠키 (`Authorization: Bearer` 헤더 보조 지원)
-   - 인증 남용 방지: 로그인 실패는 이메일당 15분 10회·IP당 15분 30회, 회원가입은 IP당 15분 60회를 넘으면 `429 RATE_LIMITED`(프로세스 메모리 고정 윈도). 존재하지 않는 이메일도 더미 해시로 동일한 해싱 비용을 들여 응답 시간으로 가입 여부를 추정할 수 없게 함
+   - 인증 남용 방지: 로그인 실패는 이메일당 15분 10회·IP당 15분 30회, 회원가입은 IP당 15분 60회를 넘으면 `429 RATE_LIMITED`(프로세스 메모리 고정 윈도). 로그인은 결과가 나오기 전부터 진행 중인 시도로 집계해 동시 요청으로 한도를 넘을 수 없고, 한도에 닿을 수 있으면 앞선 시도의 결과를 기다리므로 올바른 로그인은 거부하지 않음. 존재하지 않는 이메일도 더미 해시로 동일한 해싱 비용을 들여 응답 시간으로 가입 여부를 추정할 수 없게 함
    - `/ws` 핸드셰이크 Origin 검사: `CLIENT_ORIGIN`·같은 출처만 허용(`production` 외에는 `localhost`/`127.0.0.1` 추가 허용), `Origin` 헤더가 없는 비브라우저 클라이언트는 허용
    - 신규 가입 시 가상 시드 **`10,000.00 USDT`** 자동 지급 + `INITIAL_SEED` 원장 기록
    - 계좌 리셋(`POST /api/account/reset`): 오픈 포지션·미체결 주문 전부 정리 후 `10,000.00 USDT` 초기화, `resetCount` 증가, `lastResetAt` 갱신, `RESET` 원장 기록. 리셋 이후 `GET /api/orders`·`GET /api/trades`·포트폴리오 통계·리더보드 집계는 `createdAt > lastResetAt` 기준의 현재 라운드 내역만 조회하며, `GET /api/account/ledger`는 `INITIAL_SEED`·`RESET` 포함 전체 원장 감사 이력을 유지
@@ -239,6 +239,7 @@ crypto-futures-sim/
 }
 ```
 - `postinstall`·`predev`·`pretest:e2e`·`typecheck`·`test`·`test:coverage`가 `@crypto-futures-sim/shared`를 선행 빌드하므로 클린 체크아웃 후 수동 빌드 단계 없이 바로 실행 가능합니다.
+- SQLite는 동시에 한 트랜잭션만 쓸 수 있어 서버는 연결 1개로 요청을 순서대로 처리합니다(`connection_limit=1`, 대기 한도 30초, `DATABASE_URL`에 직접 지정한 값이 우선). 따라서 `$transaction` 콜백 안에서는 `tx`만 사용해야 합니다.
 - `db:push`는 `scripts/prisma-db-push.mjs`를 통해 실행 환경 변수 > `apps/server/.env` > 루트 `.env` 순으로 `DATABASE_URL`을 해석해 `prisma db push`를 실행합니다.
 - `JWT_SECRET`은 기본값이 없으며 미설정, 16자 미만, 또는 `.env.example` 등의 플레이스홀더(`replace-with-...`)인 경우 모든 `NODE_ENV`에서 서버 기동이 실패합니다.
 - `test:regression`은 `scripts/run-regression.mjs`로 7단계(`audit:guardrails` → `db:generate` → `lint` → `typecheck` → `build` → `test:coverage` → `E2E_USE_BUILD=true npm run test:e2e`)를 Fail-Fast 순차 실행합니다.

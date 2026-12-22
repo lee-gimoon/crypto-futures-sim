@@ -2674,4 +2674,24 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
     await monitor.processTick('BTCUSDT');
     expect(await prisma.position.count()).toBe(0);
   });
+
+  it('fills orders placed by many users at the same moment', async () => {
+    const userIds: string[] = [];
+    for (let i = 0; i < 40; i++) userIds.push(await createTestUser(`burst-${i}`));
+
+    const results = await Promise.all(
+      userIds.map((userId) =>
+        engine.placeOrder(userId, {
+          symbol: 'ETHUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.1,
+        }),
+      ),
+    );
+    expect(results.every((r) => r.order.status === 'FILLED')).toBe(true);
+    expect(await prisma.position.count()).toBe(40);
+  }, 30_000);
 });

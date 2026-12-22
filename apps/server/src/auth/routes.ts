@@ -145,33 +145,40 @@ export function registerAuthRoutes(
 
     const ipKey = request.ip;
     const emailKey = input.email;
-    const loginRetry = Math.max(
-      limiters.loginFailuresByIp.retryAfterMs(ipKey),
-      limiters.loginFailuresByEmail.retryAfterMs(emailKey),
-    );
-    if (loginRetry > 0) throwRateLimited(loginRetry, '로그인');
+    const emailRetry = await limiters.loginFailuresByEmail.acquire(emailKey);
+    if (emailRetry > 0) throwRateLimited(emailRetry, '로그인');
 
-    const user = await prisma.user.findUnique({
-      where: { email: input.email },
-    });
-    let passwordOk = false;
-    if (user) {
-      passwordOk = await verifyPasswordAsync(input.password, user.passwordHash);
-    } else {
-      // Same scrypt cost as a real check so response time does not reveal accounts.
-      await verifyAgainstDummyHash(input.password);
+    let user;
+    try {
+      const ipRetry = await limiters.loginFailuresByIp.acquire(ipKey);
+      if (ipRetry > 0) throwRateLimited(ipRetry, '로그인');
+      try {
+        user = await prisma.user.findUnique({
+          where: { email: input.email },
+        });
+        let passwordOk = false;
+        if (user) {
+          passwordOk = await verifyPasswordAsync(input.password, user.passwordHash);
+        } else {
+          // Same scrypt cost as a real check so response time does not reveal accounts.
+          await verifyAgainstDummyHash(input.password);
+        }
+        if (!user || !passwordOk) {
+          limiters.loginFailuresByIp.record(ipKey);
+          limiters.loginFailuresByEmail.record(emailKey);
+          throw new AppError(
+            401,
+            'UNAUTHORIZED',
+            '이메일 또는 비밀번호가 올바르지 않습니다.',
+          );
+        }
+        limiters.loginFailuresByEmail.clear(emailKey);
+      } finally {
+        limiters.loginFailuresByIp.release(ipKey);
+      }
+    } finally {
+      limiters.loginFailuresByEmail.release(emailKey);
     }
-    if (!user || !passwordOk) {
-      limiters.loginFailuresByIp.record(ipKey);
-      limiters.loginFailuresByEmail.record(emailKey);
-      throw new AppError(
-        401,
-        'UNAUTHORIZED',
-        '이메일 또는 비밀번호가 올바르지 않습니다.',
-      );
-    }
-
-    limiters.loginFailuresByEmail.clear(emailKey);
 
     const token = app.jwt.sign(
       { userId: user.id },

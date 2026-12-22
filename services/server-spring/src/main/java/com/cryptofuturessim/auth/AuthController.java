@@ -90,12 +90,10 @@ public class AuthController {
             HttpServletRequest request
     ) {
         String ipKey = request.getRemoteAddr();
-        long now = System.currentTimeMillis();
-        long registerRetry = attemptLimiter.registrationsByIp().retryAfterMs(ipKey, now);
+        long registerRetry = attemptLimiter.registrationsByIp().tryRecord(ipKey);
         if (registerRetry > 0) {
             throw rateLimited(registerRetry, "회원가입");
         }
-        attemptLimiter.registrationsByIp().record(ipKey, now);
 
         Optional<UserEntity> existing = userRepository.findFirstByEmailOrNickname(input.email(), input.nickname());
         if (existing.isPresent()) {
@@ -171,29 +169,31 @@ public class AuthController {
     ) {
         String ipKey = request.getRemoteAddr();
         String emailKey = input.email();
-        long now = System.currentTimeMillis();
-        long loginRetry = Math.max(
-                attemptLimiter.loginFailuresByIp().retryAfterMs(ipKey, now),
-                attemptLimiter.loginFailuresByEmail().retryAfterMs(emailKey, now));
-        if (loginRetry > 0) {
-            throw rateLimited(loginRetry, "로그인");
+        long emailRetry = attemptLimiter.loginFailuresByEmail().acquire(emailKey);
+        if (emailRetry > 0) {
+            throw rateLimited(emailRetry, "로그인");
         }
-
-        UserEntity user = userRepository.findByEmail(input.email()).orElse(null);
-        boolean passwordOk;
-        if (user != null) {
-            passwordOk = passwordService.matches(input.password(), user.getPasswordHash());
-        } else {
-            // Same bcrypt cost as a real check so response time does not reveal accounts.
-            passwordService.matchDummy(input.password());
-            passwordOk = false;
+        UserEntity user;
+        try {
+            long ipRetry = attemptLimiter.loginFailuresByIp().acquire(ipKey);
+            if (ipRetry > 0) {
+                throw rateLimited(ipRetry, "로그인");
+            }
+            try {
+                user = verifyCredentials(input);
+                if (user == null) {
+                    attemptLimiter.loginFailuresByIp().record(ipKey);
+                    attemptLimiter.loginFailuresByEmail().record(emailKey);
+                    throw new AppException(
+                            401, ApiErrorCode.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다.");
+                }
+                attemptLimiter.loginFailuresByEmail().clear(emailKey);
+            } finally {
+                attemptLimiter.loginFailuresByIp().release(ipKey);
+            }
+        } finally {
+            attemptLimiter.loginFailuresByEmail().release(emailKey);
         }
-        if (!passwordOk) {
-            attemptLimiter.loginFailuresByIp().record(ipKey, now);
-            attemptLimiter.loginFailuresByEmail().record(emailKey, now);
-            throw new AppException(401, ApiErrorCode.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다.");
-        }
-        attemptLimiter.loginFailuresByEmail().clear(emailKey);
 
         String token = jwtService.sign(user.getId());
         ResponseCookie cookie = jwtService.buildAuthCookie(token, request.isSecure());
@@ -204,6 +204,17 @@ public class AuthController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.SET_COOKIE, cookie.toString())
                 .body(body);
+    }
+
+    /** Returns the user when the password matches, otherwise null. */
+    private UserEntity verifyCredentials(AuthDtos.LoginRequest input) {
+        UserEntity user = userRepository.findByEmail(input.email()).orElse(null);
+        if (user == null) {
+            // Same bcrypt cost as a real check so response time does not reveal accounts.
+            passwordService.matchDummy(input.password());
+            return null;
+        }
+        return passwordService.matches(input.password(), user.getPasswordHash()) ? user : null;
     }
 
     private static AppException rateLimited(long retryAfterMs, String action) {
