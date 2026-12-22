@@ -3,9 +3,12 @@ import {
   DEFAULT_LEVERAGE,
   DEFAULT_MARGIN_MODE,
   INITIAL_BALANCE_USDT,
+  MAX_ORDER_PRICE,
+  MAX_ORDER_QUANTITY,
   MIN_LEVERAGE,
   SYMBOLS,
   SYMBOL_SPECS,
+  calculateEntryMarginCapacity,
   calculateFee,
   calculateInitialMargin,
   calculateMaxAddableIsolatedMargin,
@@ -579,6 +582,18 @@ export class TradingEngine {
       );
     }
 
+    // Negated comparisons so NaN is rejected as well.
+    if (
+      !(input.quantity <= MAX_ORDER_QUANTITY) ||
+      (input.price !== undefined && !(input.price <= MAX_ORDER_PRICE))
+    ) {
+      throw new AppError(
+        400,
+        'INVALID_ORDER',
+        '주문 수량 또는 가격이 허용 범위를 초과했습니다.',
+      );
+    }
+
     if (input.quantity < spec.minQty) {
       throw new AppError(
         400,
@@ -726,6 +741,12 @@ export class TradingEngine {
           existingPos && existingPos.side === intendedSide
             ? (existingPos.marginMode as MarginMode)
             : input.marginMode;
+        const entryCapacity = calculateEntryMarginCapacity({
+          marginMode: effectiveMarginMode,
+          availableBalance: snapshot.account.availableBalance,
+          walletBalance: snapshot.user.walletBalance,
+          isolatedUsed: snapshot.account.isolatedUsed,
+        });
 
         // Branch 1: Resting LIMIT order
         if (!isMarketable) {
@@ -737,10 +758,13 @@ export class TradingEngine {
             reduceOnly,
           );
 
-          if (
-            !reduceOnly &&
-            snapshot.account.availableBalance + 1e-9 < lockedMargin
-          ) {
+          // An opposite-side order first closes the existing position, so the ISOLATED
+          // cap is applied to the re-opened remainder when it fills, not here.
+          const restingCapacity =
+            existingPos && existingPos.side !== intendedSide
+              ? snapshot.account.availableBalance
+              : entryCapacity;
+          if (!reduceOnly && restingCapacity + 1e-9 < lockedMargin) {
             throw new AppError(
               400,
               'INSUFFICIENT_MARGIN',
@@ -808,7 +832,7 @@ export class TradingEngine {
                 effectiveLeverage,
               ) + calculateFee(fillPrice, input.quantity, 'TAKER'),
             );
-            if (snapshot.account.availableBalance + 1e-9 < reqMargin) {
+            if (entryCapacity + 1e-9 < reqMargin) {
               throw new AppError(
                 400,
                 'INSUFFICIENT_MARGIN',
@@ -854,7 +878,14 @@ export class TradingEngine {
               calculateInitialMargin(fillPrice, remQty, input.leverage) +
                 calculateFee(fillPrice, remQty, 'TAKER'),
             );
-            if (postCloseAvailable + 1e-9 < remReq) {
+            const postCloseCapacity = calculateEntryMarginCapacity({
+              marginMode: effectiveMarginMode,
+              availableBalance: postCloseAvailable,
+              walletBalance: snapshot.user.walletBalance + closePnl - closeFee,
+              isolatedUsed:
+                snapshot.account.isolatedUsed - existingPos.isolatedMargin,
+            });
+            if (postCloseCapacity + 1e-9 < remReq) {
               throw new AppError(
                 400,
                 'INSUFFICIENT_MARGIN',

@@ -145,7 +145,9 @@ public final class FuturesMath {
 
         double cost = roundUsdt(-fundingFee);
         if (params.marginMode() == MarginMode.CROSS) {
-            double walletBalanceAfter = roundUsdt(Math.max(otherIsolatedUsed, walletBalance - cost));
+            // A wallet already below the isolated reserve is left as is; a debit never credits it.
+            double floor = Math.min(otherIsolatedUsed, walletBalance);
+            double walletBalanceAfter = roundUsdt(Math.max(floor, walletBalance - cost));
             double actualAmount = roundUsdt(walletBalanceAfter - walletBalance);
             return new FundingAllocationResult(
                     actualAmount == 0.0 ? 0.0 : actualAmount, walletBalanceAfter, 0.0, isolatedMargin
@@ -169,6 +171,21 @@ public final class FuturesMath {
         return new FundingAllocationResult(
                 actualAmount, walletBalanceAfter, isolatedMarginDelta, isolatedMarginAfter
         );
+    }
+
+    /**
+     * Margin that may back a new entry. CROSS can use the whole available balance, which includes
+     * unrealized CROSS profit. ISOLATED margin is locked out of the wallet, so it is additionally
+     * capped by the realized crossWalletBalance (walletBalance - isolatedUsed). Not clamped at 0:
+     * callers compare it directly against the required margin.
+     */
+    public static double calculateEntryMarginCapacity(
+            MarginMode marginMode, double availableBalance, double walletBalance, double isolatedUsed
+    ) {
+        if (marginMode == MarginMode.CROSS) {
+            return availableBalance;
+        }
+        return Math.min(availableBalance, roundUsdt(walletBalance - isolatedUsed));
     }
 
     public static double calculateMaxAddableIsolatedMargin(MaxAddableIsolatedMarginInput params) {

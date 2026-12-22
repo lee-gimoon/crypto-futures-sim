@@ -2469,4 +2469,166 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
     // (95000 * 0.001 + 95000.2 * 0.002) / 0.003 = 95000.1333..., not snapped to the 0.1 tick
     expect(pos?.entryPrice).toBeCloseTo(95000.13333333, 8);
   });
+
+  describe('ISOLATED entries backed by unrealized CROSS profit', () => {
+    async function openProfitableCross(suffix: string): Promise<string> {
+      const userId = await createTestUser(suffix, 10_000);
+      await engine.placeOrder(userId, {
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        marginMode: 'CROSS',
+        leverage: 20,
+        quantity: 1,
+      });
+      marketHub.setPrice('BTCUSDT', 105_000);
+      await monitor.waitForPending();
+      const summary = await engine.getAccountSummary(userId);
+      expect(summary.walletBalance).toBe(9_952.5);
+      expect(summary.availableBalance).toBe(15_202.5);
+      return userId;
+    }
+
+    const eth = { symbol: 'ETHUSDT' as const, side: 'BUY' as const, leverage: 1 };
+
+    it('rejects MARKET and resting LIMIT orders above the realized wallet, but keeps CROSS and affordable ISOLATED entries', async () => {
+      const userId = await openProfitableCross('iso-cap');
+      await expect(
+        engine.placeOrder(userId, {
+          ...eth,
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          quantity: 4,
+        }),
+      ).rejects.toMatchObject({ code: 'INSUFFICIENT_MARGIN' });
+      await expect(
+        engine.placeOrder(userId, {
+          ...eth,
+          type: 'LIMIT',
+          price: 3_300,
+          marginMode: 'ISOLATED',
+          quantity: 4,
+        }),
+      ).rejects.toMatchObject({ code: 'INSUFFICIENT_MARGIN' });
+
+      const isolated = await engine.placeOrder(userId, {
+        ...eth,
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        quantity: 2,
+      });
+      expect(isolated.position?.isolatedMargin).toBe(6_800);
+
+      const crossUser = await openCrossAtBase('cross-cap');
+      const cross = await engine.placeOrder(crossUser, {
+        ...eth,
+        type: 'MARKET',
+        marginMode: 'CROSS',
+        quantity: 4,
+      });
+      expect(cross.order.status).toBe('FILLED');
+    });
+
+    async function openCrossAtBase(suffix: string): Promise<string> {
+      marketHub.setPrice('BTCUSDT', 95_000);
+      await monitor.waitForPending();
+      return openProfitableCross(suffix);
+    }
+
+    it('re-checks the cap when resting ISOLATED LIMIT orders fill one after another', async () => {
+      const userId = await openProfitableCross('iso-limit-cap');
+      const first = await engine.placeOrder(userId, {
+        ...eth,
+        type: 'LIMIT',
+        price: 3_300,
+        marginMode: 'ISOLATED',
+        quantity: 2,
+      });
+      const second = await engine.placeOrder(userId, {
+        symbol: 'SOLUSDT',
+        side: 'BUY',
+        type: 'LIMIT',
+        price: 200,
+        marginMode: 'ISOLATED',
+        leverage: 1,
+        quantity: 30,
+      });
+      marketHub.setPrice('ETHUSDT', 3_300);
+      await monitor.waitForPending();
+      marketHub.setPrice('SOLUSDT', 200);
+      await monitor.waitForPending();
+
+      const statusOf = async (id: string) =>
+        (await prisma.order.findUniqueOrThrow({ where: { id } })).status;
+      expect(await statusOf(first.order.id)).toBe('FILLED');
+      expect(await statusOf(second.order.id)).toBe('REJECTED');
+      const summary = await engine.getAccountSummary(userId);
+      expect(summary.isolatedUsed).toBeLessThanOrEqual(summary.walletBalance);
+    });
+
+    it('applies the cap to the re-opened remainder of an ISOLATED flip', async () => {
+      const userId = await openProfitableCross('iso-flip-cap');
+      const market = {
+        ...eth,
+        type: 'MARKET' as const,
+        marginMode: 'ISOLATED' as const,
+      };
+      await engine.placeOrder(userId, { ...market, quantity: 1 });
+      await expect(
+        engine.placeOrder(userId, { ...market, side: 'SELL', quantity: 4 }),
+      ).rejects.toMatchObject({ code: 'INSUFFICIENT_MARGIN' });
+      const flipped = await engine.placeOrder(userId, {
+        ...market,
+        side: 'SELL',
+        quantity: 3,
+      });
+      expect(flipped.position?.side).toBe('SHORT');
+      expect(flipped.position?.quantity).toBe(2);
+    });
+
+    it('gives no windfall when the CROSS profit disappears in a single price gap', async () => {
+      const userId = await openProfitableCross('iso-gap');
+      await engine.placeOrder(userId, {
+        ...eth,
+        type: 'MARKET',
+        marginMode: 'ISOLATED',
+        quantity: 2.9,
+      });
+      const before = await engine.getAccountSummary(userId);
+      marketHub.setPrice('BTCUSDT', 95_000);
+      await monitor.waitForPending();
+      const after = await engine.getAccountSummary(userId);
+      expect(after.walletBalance).toBeLessThanOrEqual(before.walletBalance);
+      expect(after.totalEquity).toBeLessThan(10_000);
+    });
+  });
+
+  it('rejects order quantity or price large enough to overflow margin math', async () => {
+    const userId = await createTestUser('overflow', 10_000);
+    const order = {
+      symbol: 'BTCUSDT' as const,
+      side: 'BUY' as const,
+      type: 'MARKET' as const,
+      marginMode: 'ISOLATED' as const,
+      leverage: 10,
+    };
+    for (const quantity of [2e303, Number.POSITIVE_INFINITY, Number.NaN]) {
+      await expect(
+        engine.placeOrder(userId, { ...order, quantity }),
+      ).rejects.toMatchObject({ code: 'INVALID_ORDER' });
+    }
+    await expect(
+      engine.placeOrder(userId, {
+        ...order,
+        side: 'SELL',
+        type: 'LIMIT',
+        price: 1e300,
+        quantity: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_ORDER' });
+    await expect(
+      engine.placeOrder(userId, { ...order, quantity: 1_000_000_000 }),
+    ).rejects.toMatchObject({ code: 'INSUFFICIENT_MARGIN' });
+    expect(await engine.getPositions(userId)).toHaveLength(0);
+  });
 });

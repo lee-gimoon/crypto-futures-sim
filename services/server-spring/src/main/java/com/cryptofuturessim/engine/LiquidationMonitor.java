@@ -563,7 +563,13 @@ public class LiquidationMonitor {
                     FuturesMath.calculateInitialMargin(limitPrice, execQty, effLev)
                             + FuturesMath.calculateFee(limitPrice, execQty, FeeRole.MAKER)
             );
-            return availWithRelease + QTY_EPSILON >= reqMargin;
+            double entryCapacity = FuturesMath.calculateEntryMarginCapacity(
+                    existingPos != null ? existingPos.getMarginMode() : order.getMarginMode(),
+                    availWithRelease,
+                    snap.user().getWalletBalance(),
+                    snap.account().isolatedUsed()
+            );
+            return entryCapacity + QTY_EPSILON >= reqMargin;
         }
 
         if (execQty > existingPos.getQuantity() + QTY_EPSILON) {
@@ -590,7 +596,13 @@ public class LiquidationMonitor {
                     FuturesMath.calculateInitialMargin(limitPrice, remQty, order.getLeverage())
                             + FuturesMath.calculateFee(limitPrice, remQty, FeeRole.MAKER)
             );
-            return postCloseAvail + QTY_EPSILON >= remReq;
+            double postCloseCapacity = FuturesMath.calculateEntryMarginCapacity(
+                    order.getMarginMode(),
+                    postCloseAvail,
+                    snap.user().getWalletBalance() + closePnl - closeFee,
+                    snap.account().isolatedUsed() - existingPos.getIsolatedMargin()
+            );
+            return postCloseCapacity + QTY_EPSILON >= remReq;
         }
 
         return true;

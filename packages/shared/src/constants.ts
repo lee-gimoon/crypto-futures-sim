@@ -71,6 +71,13 @@ export const SYMBOL_SPECS: Record<SymbolCode, SymbolSpec> = {
 export const INITIAL_BALANCE_USDT = 10_000;
 export const MAKER_FEE_RATE = 0.0002;
 export const TAKER_FEE_RATE = 0.0005;
+/**
+ * Sanity ceilings for order input. They sit far above anything a real account can
+ * afford and keep price * quantity finite: roundUsdt() maps non-finite values to 0,
+ * so an overflowing order would otherwise be accepted with zero margin and fee.
+ */
+export const MAX_ORDER_QUANTITY = 1_000_000_000;
+export const MAX_ORDER_PRICE = 1_000_000_000;
 export const MIN_LEVERAGE = 1;
 export const MAX_LEVERAGE = 100;
 export const DEFAULT_LEVERAGE = 10;

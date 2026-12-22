@@ -482,6 +482,15 @@ public class TradingEngineService {
                     "레버리지는 " + TradingConstants.MIN_LEVERAGE + "x ~ " + spec.maxLeverage() + "x 사이여야 합니다."
             );
         }
+        // Negated comparisons so NaN is rejected as well.
+        if (!(input.quantity() <= TradingConstants.MAX_ORDER_QUANTITY)
+                || (input.price() != null && !(input.price() <= TradingConstants.MAX_ORDER_PRICE))) {
+            throw new AppException(
+                    400,
+                    ApiErrorCode.INVALID_ORDER,
+                    "주문 수량 또는 가격이 허용 범위를 초과했습니다."
+            );
+        }
         if (input.quantity() < spec.minQty()) {
             throw new AppException(
                     400,
@@ -675,7 +684,19 @@ public class TradingEngineService {
         double lockedMargin = FuturesMath.calculateOrderLockedMargin(
                 limitPrice, input.quantity(), effectiveLeverage, reduceOnly);
 
-        if (!reduceOnly && snapshot.account().availableBalance() + EPSILON < lockedMargin) {
+        // An opposite-side order first closes the existing position, so the ISOLATED cap is applied
+        // to the re-opened remainder when it fills, not here.
+        PositionSide intendedSide = input.side() == OrderSide.BUY ? PositionSide.LONG : PositionSide.SHORT;
+        PositionDtos.EnrichedPositionDto current = findPosition(snapshot, input.symbol());
+        double entryCapacity = current != null && current.side() != intendedSide
+                ? snapshot.account().availableBalance()
+                : FuturesMath.calculateEntryMarginCapacity(
+                        effectiveMarginMode,
+                        snapshot.account().availableBalance(),
+                        snapshot.user().getWalletBalance(),
+                        snapshot.account().isolatedUsed()
+                );
+        if (!reduceOnly && entryCapacity + EPSILON < lockedMargin) {
             throw new AppException(400, ApiErrorCode.INSUFFICIENT_MARGIN, "가용 증거금이 부족합니다.");
         }
 
@@ -743,7 +764,13 @@ public class TradingEngineService {
                         FuturesMath.calculateInitialMargin(fillPrice, input.quantity(), effectiveLeverage)
                                 + FuturesMath.calculateFee(fillPrice, input.quantity(), FeeRole.TAKER)
                 );
-                if (snapshot.account().availableBalance() + EPSILON < reqMargin) {
+                double entryCapacity = FuturesMath.calculateEntryMarginCapacity(
+                        effectiveMarginMode,
+                        snapshot.account().availableBalance(),
+                        snapshot.user().getWalletBalance(),
+                        snapshot.account().isolatedUsed()
+                );
+                if (entryCapacity + EPSILON < reqMargin) {
                     throw new AppException(400, ApiErrorCode.INSUFFICIENT_MARGIN, "가용 증거금이 부족합니다.");
                 }
             } else if (input.quantity() > existingPos.getQuantity() + EPSILON) {
@@ -766,7 +793,13 @@ public class TradingEngineService {
                         FuturesMath.calculateInitialMargin(fillPrice, remQty, input.leverage())
                                 + FuturesMath.calculateFee(fillPrice, remQty, FeeRole.TAKER)
                 );
-                if (postCloseAvailable + EPSILON < remReq) {
+                double postCloseCapacity = FuturesMath.calculateEntryMarginCapacity(
+                        effectiveMarginMode,
+                        postCloseAvailable,
+                        snapshot.user().getWalletBalance() + closePnl - closeFee,
+                        snapshot.account().isolatedUsed() - existingPos.getIsolatedMargin()
+                );
+                if (postCloseCapacity + EPSILON < remReq) {
                     throw new AppException(400, ApiErrorCode.INSUFFICIENT_MARGIN, "가용 증거금이 부족합니다.");
                 }
             }

@@ -12,6 +12,7 @@ import { formatPrice, formatUsdt } from '../../lib/format';
 import {
   calculateOrderPreview,
   calculateSliderOrderQuantity,
+  getEntryCapacity,
   notionalToQuantity,
   quantityToNotional,
   validateOrderSubmission,
@@ -147,6 +148,15 @@ export function OrderForm() {
   }, [selectedOrderPrice, activeSymbol, spec.priceDecimals]);
 
   const availableBalance = account?.availableBalance ?? 0;
+  // ISOLATED entries cannot spend unrealized CROSS profit, so size and display by mode.
+  const entryBalance = Math.max(
+    0,
+    getEntryCapacity(
+      currentPosition?.marginMode ?? preference.marginMode,
+      availableBalance,
+      account,
+    ),
+  );
   const sliderPrice =
     orderType === 'MARKET' ? roundedReferencePrice : effectivePrice;
 
@@ -154,7 +164,7 @@ export function OrderForm() {
     () =>
       calculateSliderOrderQuantity({
         symbol: activeSymbol,
-        availableBalance,
+        availableBalance: entryBalance,
         price: sliderPrice,
         leverage: effectiveLeverage,
         percent: 100,
@@ -163,7 +173,7 @@ export function OrderForm() {
       }),
     [
       activeSymbol,
-      availableBalance,
+      entryBalance,
       sliderPrice,
       effectiveLeverage,
       reduceOnly,
@@ -265,7 +275,7 @@ export function OrderForm() {
     }
     const qty = calculateSliderOrderQuantity({
       symbol: activeSymbol,
-      availableBalance,
+      availableBalance: entryBalance,
       price: sliderPrice,
       leverage: effectiveLeverage,
       percent,
@@ -325,6 +335,7 @@ export function OrderForm() {
       takeProfitPrice: tpVal,
       stopLossPrice: slVal,
       availableBalance,
+      account,
       currentPosition,
     });
 
@@ -462,7 +473,7 @@ export function OrderForm() {
           data-testid="available-balance"
           className="font-semibold text-[#EAECEF] tabular-nums"
         >
-          {isAuthenticated ? `${formatUsdt(availableBalance)} USDT` : '-- USDT'}
+          {isAuthenticated ? `${formatUsdt(entryBalance)} USDT` : '-- USDT'}
         </span>
       </div>
 

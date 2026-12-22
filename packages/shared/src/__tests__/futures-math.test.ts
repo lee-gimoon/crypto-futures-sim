@@ -6,7 +6,9 @@ import {
   TAKER_FEE_RATE,
   allocateFundingPayment,
   calculateAccountMetrics,
+  createOrderSchema,
   calculateCrossLiquidationPrice,
+  calculateEntryMarginCapacity,
   calculateFee,
   calculateFundingFee,
   calculateInitialMargin,
@@ -519,6 +521,49 @@ describe('packages/shared futures-math exhaustive unit tests', () => {
       });
       expect(crossPlan.crossInitialMarginDelta).toBeCloseTo(-475, 4);
       expect(crossPlan.estimatedLiquidationPrice).toBeNull();
+    });
+  });
+
+  describe('Entry margin capacity and order input ceilings', () => {
+    it('caps ISOLATED entries at the realized cross wallet while CROSS uses the full available balance', () => {
+      const base = { availableBalance: 15_202.5, walletBalance: 9_952.5, isolatedUsed: 1_000 };
+      expect(calculateEntryMarginCapacity({ ...base, marginMode: 'CROSS' })).toBe(15_202.5);
+      expect(calculateEntryMarginCapacity({ ...base, marginMode: 'ISOLATED' })).toBe(8_952.5);
+      expect(
+        calculateEntryMarginCapacity({
+          ...base,
+          availableBalance: 500,
+          marginMode: 'ISOLATED',
+        }),
+      ).toBe(500);
+    });
+
+    it('never turns a CROSS funding debit into a credit', () => {
+      const res = allocateFundingPayment({
+        marginMode: 'CROSS',
+        fundingFee: -10.5,
+        walletBalance: 9_945.071,
+        availableBalance: 344.571,
+        isolatedMargin: 0,
+        otherIsolatedUsed: 14_858,
+      });
+      expect(res.actualAmount).toBe(0);
+      expect(res.walletBalanceAfter).toBe(9_945.071);
+    });
+
+    it('rejects order quantity and price beyond the ceilings', () => {
+      const order = {
+        symbol: 'BTCUSDT',
+        side: 'SELL',
+        type: 'LIMIT',
+        marginMode: 'ISOLATED',
+        leverage: 10,
+        quantity: 1,
+        price: 100_000,
+      };
+      expect(createOrderSchema.safeParse(order).success).toBe(true);
+      expect(createOrderSchema.safeParse({ ...order, quantity: 2e303 }).success).toBe(false);
+      expect(createOrderSchema.safeParse({ ...order, price: 1e300 }).success).toBe(false);
     });
   });
 });

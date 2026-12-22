@@ -1079,4 +1079,92 @@ class TradingEngineIntegrationTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
     }
+
+    private static OrderDtos.CreateOrderRequest order(
+            SymbolCode symbol, OrderSide side, OrderType type, MarginMode mode, int leverage, double quantity, Double price
+    ) {
+        return new OrderDtos.CreateOrderRequest(
+                symbol, side, type, mode, leverage, quantity, price, false, null, null);
+    }
+
+    private void assertOrderRejected(UserEntity user, OrderDtos.CreateOrderRequest request, ApiErrorCode code) {
+        assertThatThrownBy(() -> tradingEngineService.placeOrder(user.getId(), request))
+                .isInstanceOfSatisfying(AppException.class, ex -> assertThat(ex.getCode()).isEqualTo(code));
+    }
+
+    /** Wallet 9952.5, available 15202.5: 5250 of the available balance is unrealized CROSS profit. */
+    private UserEntity openProfitableCross(String suffix) {
+        marketHub.setPrice(SymbolCode.BTCUSDT, 95_000.0);
+        liquidationMonitor.waitForPending();
+        UserEntity user = createUser(suffix, 10_000.0);
+        tradingEngineService.placeOrder(user.getId(), order(
+                SymbolCode.BTCUSDT, OrderSide.BUY, OrderType.MARKET, MarginMode.CROSS, 20, 1.0, null));
+        marketHub.setPrice(SymbolCode.BTCUSDT, 105_000.0);
+        liquidationMonitor.waitForPending();
+        assertThat(accountQueryService.buildUserSnapshot(user.getId()).account().availableBalance())
+                .isEqualTo(15_202.5);
+        return user;
+    }
+
+    @Test
+    void isolatedEntriesCannotSpendUnrealizedCrossProfit() {
+        UserEntity user = openProfitableCross("isocap");
+        assertOrderRejected(user, order(SymbolCode.ETHUSDT, OrderSide.BUY, OrderType.MARKET,
+                MarginMode.ISOLATED, 1, 4.0, null), ApiErrorCode.INSUFFICIENT_MARGIN);
+        assertOrderRejected(user, order(SymbolCode.ETHUSDT, OrderSide.BUY, OrderType.LIMIT,
+                MarginMode.ISOLATED, 1, 4.0, 3_300.0), ApiErrorCode.INSUFFICIENT_MARGIN);
+        OrderDtos.CreateOrderResponse ok = tradingEngineService.placeOrder(user.getId(), order(
+                SymbolCode.ETHUSDT, OrderSide.BUY, OrderType.MARKET, MarginMode.ISOLATED, 1, 1.0, null));
+        assertThat(ok.position().isolatedMargin()).isEqualTo(3_400.0);
+
+        // Flip: the re-opened remainder obeys the same cap
+        assertOrderRejected(user, order(SymbolCode.ETHUSDT, OrderSide.SELL, OrderType.MARKET,
+                MarginMode.ISOLATED, 1, 4.0, null), ApiErrorCode.INSUFFICIENT_MARGIN);
+        OrderDtos.CreateOrderResponse flipped = tradingEngineService.placeOrder(user.getId(), order(
+                SymbolCode.ETHUSDT, OrderSide.SELL, OrderType.MARKET, MarginMode.ISOLATED, 1, 3.0, null));
+        assertThat(flipped.position().quantity()).isEqualTo(2.0);
+
+        UserEntity crossUser = openProfitableCross("crosscap");
+        assertThat(tradingEngineService.placeOrder(crossUser.getId(), order(
+                SymbolCode.ETHUSDT, OrderSide.BUY, OrderType.MARKET, MarginMode.CROSS, 1, 4.0, null
+        )).order().status()).isEqualTo(OrderStatus.FILLED);
+    }
+
+    @Test
+    void isolatedCapIsRecheckedWhenRestingLimitOrdersFill() {
+        UserEntity user = openProfitableCross("isolimit");
+        String first = tradingEngineService.placeOrder(user.getId(), order(SymbolCode.ETHUSDT, OrderSide.BUY,
+                OrderType.LIMIT, MarginMode.ISOLATED, 1, 2.0, 3_300.0)).order().id();
+        String second = tradingEngineService.placeOrder(user.getId(), order(SymbolCode.SOLUSDT, OrderSide.BUY,
+                OrderType.LIMIT, MarginMode.ISOLATED, 1, 30.0, 200.0)).order().id();
+        marketHub.setPrice(SymbolCode.ETHUSDT, 3_300.0);
+        liquidationMonitor.waitForPending();
+        marketHub.setPrice(SymbolCode.SOLUSDT, 200.0);
+        liquidationMonitor.waitForPending();
+        assertThat(orderRepository.findById(first).orElseThrow().getStatus()).isEqualTo(OrderStatus.FILLED);
+        assertThat(orderRepository.findById(second).orElseThrow().getStatus()).isEqualTo(OrderStatus.REJECTED);
+    }
+
+    @Test
+    void rejectsOrderInputLargeEnoughToOverflowMarginMath() throws Exception {
+        UserEntity user = createUser("overflow", 10_000.0);
+        for (double quantity : new double[] {2e303, Double.POSITIVE_INFINITY, Double.NaN}) {
+            assertOrderRejected(user, order(SymbolCode.BTCUSDT, OrderSide.BUY, OrderType.MARKET,
+                    MarginMode.ISOLATED, 10, quantity, null), ApiErrorCode.INVALID_ORDER);
+        }
+        assertOrderRejected(user, order(SymbolCode.BTCUSDT, OrderSide.SELL, OrderType.LIMIT,
+                MarginMode.ISOLATED, 10, 1.0, 1e300), ApiErrorCode.INVALID_ORDER);
+        assertOrderRejected(user, order(SymbolCode.BTCUSDT, OrderSide.BUY, OrderType.MARKET,
+                MarginMode.ISOLATED, 10, 1_000_000_000.0, null), ApiErrorCode.INSUFFICIENT_MARGIN);
+
+        mockMvc.perform(post("/api/orders")
+                        .cookie(authCookie(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"symbol":"BTCUSDT","side":"BUY","type":"MARKET","marginMode":"ISOLATED",
+                                 "leverage":10,"quantity":2e303}
+                                """))
+                .andExpect(status().isBadRequest());
+        assertThat(positionRepository.findByUserIdAndSymbol(user.getId(), SymbolCode.BTCUSDT)).isEmpty();
+    }
 }

@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   KLINE_INTERVALS,
   MAX_LEVERAGE,
+  MAX_ORDER_PRICE,
+  MAX_ORDER_QUANTITY,
   MIN_LEVERAGE,
   SYMBOLS,
 } from './constants.js';
@@ -69,8 +71,15 @@ export const createOrderSchema = z
     type: orderTypeSchema,
     marginMode: marginModeSchema,
     leverage: z.number().int().min(MIN_LEVERAGE).max(MAX_LEVERAGE),
-    quantity: z.number().positive('수량은 0보다 커야 합니다.'),
-    price: z.number().positive('주문 가격은 0보다 커야 합니다.').optional(),
+    quantity: z
+      .number()
+      .positive('수량은 0보다 커야 합니다.')
+      .max(MAX_ORDER_QUANTITY, '주문 수량이 허용 범위를 초과했습니다.'),
+    price: z
+      .number()
+      .positive('주문 가격은 0보다 커야 합니다.')
+      .max(MAX_ORDER_PRICE, '주문 가격이 허용 범위를 초과했습니다.')
+      .optional(),
     reduceOnly: z.boolean().optional().default(false),
     takeProfitPrice: z.number().positive('익절가(TP)는 0보다 커야 합니다.').nullable().optional(),
     stopLossPrice: z.number().positive('손절가(SL)는 0보다 커야 합니다.').nullable().optional(),

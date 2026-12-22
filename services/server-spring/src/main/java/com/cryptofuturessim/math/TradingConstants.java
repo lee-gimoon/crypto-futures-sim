@@ -11,6 +11,13 @@ public final class TradingConstants {
     public static final double INITIAL_BALANCE_USDT = 10_000.0;
     public static final double MAKER_FEE_RATE = 0.0002;
     public static final double TAKER_FEE_RATE = 0.0005;
+    /**
+     * Sanity ceilings for order input, mirrored from packages/shared constants.ts. They keep
+     * price * quantity finite: roundUsdt() maps non-finite values to 0, so an overflowing order
+     * would otherwise be accepted with zero margin and fee.
+     */
+    public static final long MAX_ORDER_QUANTITY = 1_000_000_000L;
+    public static final long MAX_ORDER_PRICE = 1_000_000_000L;
     public static final int MIN_LEVERAGE = 1;
     public static final int MAX_LEVERAGE = 100;
     public static final int DEFAULT_LEVERAGE = 10;
