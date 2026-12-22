@@ -250,6 +250,11 @@ model CopilotMessage {
      - 미지정 수량 → `availableBalance * (defaultMarginPercent / 100) * leverage / price` 후 `roundQuantity(symbol, qty)`
      - 미지정 마진모드 → `preference.defaultMarginMode`, 미지정 레버리지 → 유저 심볼 설정 또는 `min(10, preference.maxLeverage)`
      - `requireStopLoss === true`이고 신규 진입인데 SL 미지정 시 `defaultStopLossPercent` / `defaultTakeProfitPercent` 기준으로 `roundPrice` 자동 산출 및 `validateTpSlPrices` 검증
+     - `requireStopLoss === true`이면 코파일럿은 손절을 없앨 수 없음 (사용자가 화면에서 직접 바꾸는 것은 제한하지 않음):
+       - `UPDATE_TPSL`의 `stopLossPrice: null` → 기존 SL 유지, 없거나 현재 마크가 기준으로 무효이면 기본 비율로 설정 + 경고
+       - `CANCEL_ORDER` 대상이 `STOP_MARKET` → 경고 + 자동 실행 차단 (승인해도 서버가 거부)
+       - `CANCEL_ALL_ORDERS` → `STOP_MARKET`만 남기고 취소 + 경고
+       - 기존 포지션을 줄이는 반대 방향 주문(SL 없음) → `reduceOnly: true`로 고정해 포지션이 먼저 사라져도 새 진입이 되지 않게 함
      - **예상 증거금·예상 청산가 계산** (`calculateInitialMargin`, `calculateIsolatedLiquidationPrice` / `calculateCrossLiquidationPrice`)
      - **하드 가드레일 위반 시 `requiresConfirmation = true` 강제(자동 실행 차단):**
        1. `leverage > preference.maxLeverage`
@@ -259,13 +264,14 @@ model CopilotMessage {
 6. **`action-executor.ts`**
    - 실행 직전 `currentMarkPrice = marketHub.getMarkPrice(symbol)`와 `proposal.referenceMarkPrice` 비교:
      - `Math.abs(currentMarkPrice - refMark) / refMark > 0.01`이고 `forcePriceDrift !== true`이면 `409 PRICE_DRIFT` throw (`details: { referenceMarkPrice, currentMarkPrice, driftPercent }`).
+   - 실행 시점의 `requireStopLoss`를 다시 읽어 적용: 켜져 있으면 SL 없는 진입(`INVALID_ORDER`)·SL 해제(`INVALID_TPSL`)를 `400`으로 거부하고, 취소는 `keepStopLoss`로 호출해 같은 트랜잭션 안에서 손절 주문을 보호. 설정이 꺼졌을 때 만든 카드에도 적용됨.
    - 액션 유형별 `TradingEngine` 호출:
      - `PLACE_ORDER` → `tradingEngine.placeOrder(userId, orderParams)`
      - `CLOSE_POSITION` → `tradingEngine.closePosition(userId, symbol, closeParams?.quantity)`
      - `UPDATE_TPSL` → `tradingEngine.updatePositionTpSl(userId, symbol, tpSlParams)`
      - `UPDATE_PREFERENCE` → `tradingEngine.updatePreferenceWithSnapshot(userId, { symbol, ...preferenceParams })`
-     - `CANCEL_ORDER` → `tradingEngine.cancelOrder(userId, cancelOrderId)`
-     - `CANCEL_ALL_ORDERS` → `tradingEngine.cancelAllOrders(userId, symbol)`
+     - `CANCEL_ORDER` → `tradingEngine.cancelOrder(userId, cancelOrderId, { keepStopLoss })`
+     - `CANCEL_ALL_ORDERS` → `tradingEngine.cancelAllOrders(userId, symbol, { keepStopLoss })`
 7. **`rate-limiter.ts`** & **`copilot-service.ts`**
    - 유저별 분당/일일 카운터 관리, 세션 CRUD, SSE 스트림 오케스트레이션, DB 낙관적 상태 전이(`PENDING` 상태일 때만 `EXECUTED`/`REJECTED` 허용해 더블클릭 중복 체결 방지).
 

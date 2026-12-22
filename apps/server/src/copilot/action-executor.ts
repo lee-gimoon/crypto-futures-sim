@@ -39,6 +39,8 @@ export class CopilotActionExecutor {
   async execute(
     userId: string,
     proposal: CopilotActionProposalDto,
+    // The user's setting at execution time; the card may have been proposed under another one
+    policy: { requireStopLoss: boolean },
     options: ExecuteCopilotActionRequest = {},
   ): Promise<CopilotActionExecutionOutput> {
     if (proposal.actionType === 'NO_TRADE') {
@@ -79,6 +81,17 @@ export class CopilotActionExecutor {
           throw new AppError(400, 'INVALID_ORDER', '주문 파라미터가 누락되었습니다.');
         }
         const base = proposal.orderParams;
+        if (
+          policy.requireStopLoss &&
+          !base.reduceOnly &&
+          (base.stopLossPrice ?? null) === null
+        ) {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            '손절 필수 설정이 켜져 있어 손절가 없는 진입 주문을 실행할 수 없습니다. 다시 요청해 주세요.',
+          );
+        }
         const orderType = options.overrideOrderType ?? base.type;
         const multiplier = options.sizeMultiplier ?? 1;
         const quantity = Math.max(
@@ -184,6 +197,13 @@ export class CopilotActionExecutor {
         if (!proposal.tpSlParams) {
           throw new AppError(400, 'INVALID_TPSL', 'TP/SL 파라미터가 누락되었습니다.');
         }
+        if (policy.requireStopLoss && proposal.tpSlParams.stopLossPrice === null) {
+          throw new AppError(
+            400,
+            'INVALID_TPSL',
+            '손절 필수 설정이 켜져 있어 손절을 해제할 수 없습니다. 다시 요청해 주세요.',
+          );
+        }
         await this.tradingEngine.updatePositionTpSl(
           userId,
           symbol,
@@ -228,6 +248,7 @@ export class CopilotActionExecutor {
         const res = await this.tradingEngine.cancelOrder(
           userId,
           proposal.cancelOrderId,
+          { keepStopLoss: policy.requireStopLoss },
         );
         const snapshot = await this.tradingEngine.getAccountSnapshot(userId);
         return {
@@ -241,12 +262,17 @@ export class CopilotActionExecutor {
       }
 
       case 'CANCEL_ALL_ORDERS': {
-        const res = await this.tradingEngine.cancelAllOrders(userId, symbol);
+        const res = await this.tradingEngine.cancelAllOrders(userId, symbol, {
+          keepStopLoss: policy.requireStopLoss,
+        });
         const snapshot = await this.tradingEngine.getAccountSnapshot(userId);
+        const keptStopLoss = snapshot.openOrders.some(
+          (o) => o.symbol === symbol && o.type === 'STOP_MARKET',
+        );
         return {
           result: {
             ok: true,
-            summary: `${symbol} 미체결 주문 ${res.canceledCount}건 전체 취소 완료`,
+            summary: `${symbol} 미체결 주문 ${res.canceledCount}건 ${keptStopLoss ? '취소 완료 (손절 주문은 유지)' : '전체 취소 완료'}`,
           },
           snapshot,
         };

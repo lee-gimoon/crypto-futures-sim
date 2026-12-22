@@ -999,6 +999,7 @@ export class TradingEngine {
   async cancelOrder(
     userId: string,
     orderId: string,
+    options: { keepStopLoss?: boolean } = {},
   ): Promise<CancelOrderResponse> {
     const res = await this.userLock.withLock(userId, async () => {
       return this.prisma.$transaction(async (tx) => {
@@ -1013,6 +1014,13 @@ export class TradingEngine {
             400,
             'INVALID_ORDER',
             '미체결(OPEN) 상태의 주문만 취소할 수 있습니다.',
+          );
+        }
+        if (options.keepStopLoss && order.type === 'STOP_MARKET') {
+          throw new AppError(
+            400,
+            'INVALID_ORDER',
+            '손절 필수 설정이 켜져 있어 손절 주문을 취소할 수 없습니다.',
           );
         }
 
@@ -1042,6 +1050,7 @@ export class TradingEngine {
   async cancelAllOrders(
     userId: string,
     symbol?: SymbolCode,
+    options: { keepStopLoss?: boolean } = {},
   ): Promise<CancelAllOrdersResponse> {
     const res = await this.userLock.withLock(userId, async () => {
       return this.prisma.$transaction(async (tx) => {
@@ -1049,6 +1058,7 @@ export class TradingEngine {
           userId,
           status: 'OPEN',
           ...(symbol ? { symbol } : {}),
+          ...(options.keepStopLoss ? { type: { not: 'STOP_MARKET' } } : {}),
         };
         const openOrders = await tx.order.findMany({ where });
 

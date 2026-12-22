@@ -143,6 +143,29 @@ function makeContext(
   };
 }
 
+const existingLong: EnrichedPositionDto = {
+  id: 'pos-1',
+  symbol: 'BTCUSDT',
+  side: 'LONG',
+  marginMode: 'CROSS',
+  leverage: 10,
+  quantity: 0.1,
+  entryPrice: 95_000,
+  markPrice: 95_000,
+  notional: 9_500,
+  initialMargin: 950,
+  isolatedMargin: 0,
+  maintenanceMargin: 38,
+  unrealizedPnl: 0,
+  roePercent: 0,
+  liquidationPrice: 0,
+  marginRatio: 0.4,
+  takeProfitPrice: null,
+  stopLossPrice: null,
+  openedAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
 describe('copilot guardrails & helpers', () => {
   describe('evaluateProposalGuardrails', () => {
     it('auto-sizes quantity from defaultMarginPercent, applies default TP/SL, and computes margin/liquidation', () => {
@@ -198,29 +221,6 @@ describe('copilot guardrails & helpers', () => {
     });
 
     it('blocks auto-execute on opposite-side position flip and corrects invalid AI TP/SL', () => {
-      const existingLong: EnrichedPositionDto = {
-        id: 'pos-1',
-        symbol: 'BTCUSDT',
-        side: 'LONG',
-        marginMode: 'CROSS',
-        leverage: 10,
-        quantity: 0.1,
-        entryPrice: 95_000,
-        markPrice: 95_000,
-        notional: 9_500,
-        initialMargin: 950,
-        isolatedMargin: 0,
-        maintenanceMargin: 38,
-        unrealizedPnl: 0,
-        roePercent: 0,
-        liquidationPrice: 0,
-        marginRatio: 0.4,
-        takeProfitPrice: null,
-        stopLossPrice: null,
-        openedAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-      };
-
       const ctx = makeContext({
         preference: { autoExecute: true, defaultMarginMode: 'CROSS' },
         positions: [existingLong],
@@ -267,6 +267,37 @@ describe('copilot guardrails & helpers', () => {
         'LOW_CONFIDENCE_LIMIT',
         'LOW_CONFIDENCE_SMALL_MARKET',
       ]);
+    });
+
+    it('keeps or restores the stop loss on UPDATE_TPSL only while it is required', () => {
+      const clearSl: RawCopilotPlan = {
+        actionType: 'UPDATE_TPSL',
+        symbol: 'BTCUSDT',
+        summary: '익절만 유지',
+        reason: '요청',
+        tpSlParams: { takeProfitPrice: 101_000, stopLossPrice: null },
+      };
+      const evaluate = (requireStopLoss: boolean, stopLossPrice: number | null) =>
+        evaluateProposalGuardrails(
+          clearSl,
+          makeContext({
+            preference: { requireStopLoss },
+            positions: [{ ...existingLong, stopLossPrice }],
+          }),
+          'HIGH',
+        ).proposal;
+
+      expect(evaluate(true, 92_000).tpSlParams).toEqual({
+        takeProfitPrice: 101_000,
+        stopLossPrice: 92_000,
+      });
+      // No usable stop loss on the position: fall back to the default 3%
+      expect(evaluate(true, null).tpSlParams?.stopLossPrice).toBe(92_150);
+      expect(evaluate(true, 96_000).tpSlParams?.stopLossPrice).toBe(92_150);
+      expect(evaluate(true, 92_000).guardrailWarnings).toHaveLength(1);
+
+      expect(evaluate(false, 92_000).tpSlParams?.stopLossPrice).toBeNull();
+      expect(evaluate(false, 92_000).guardrailWarnings).toEqual([]);
     });
 
     it('handles NO_TRADE, UPDATE_PREFERENCE leverage guard, UPDATE_TPSL validation, and CLOSE_POSITION clamping', () => {

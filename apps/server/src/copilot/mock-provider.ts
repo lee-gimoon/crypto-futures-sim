@@ -232,8 +232,10 @@ export class MockCopilotProvider implements CopilotProvider {
     }
 
     if (/주문\s*취소|미체결\s*취소|지정가\s*취소|cancel\s*order/i.test(prompt)) {
+      const symbolOrders = accountSnapshot.openOrders.filter((o) => o.symbol === symbol);
       const targetOrder =
-        accountSnapshot.openOrders.find((o) => o.symbol === symbol) ??
+        symbolOrders.find((o) => o.type === 'LIMIT') ??
+        symbolOrders[0] ??
         accountSnapshot.openOrders[0];
       if (!targetOrder) {
         return {

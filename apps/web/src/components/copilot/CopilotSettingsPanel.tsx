@@ -205,7 +205,7 @@ export function CopilotSettingsPanel({
           onChange={(e) => setRequireStopLoss(e.target.checked)}
           className="h-3.5 w-3.5 accent-[#F0B90B]"
         />
-        <span>신규 진입 시 자동 익절/손절(TP/SL) 필수 적용</span>
+        <span>손절(SL) 필수: 신규 진입 시 TP/SL 자동 적용, 코파일럿의 손절 해제 차단</span>
       </label>
 
       {formError && (
