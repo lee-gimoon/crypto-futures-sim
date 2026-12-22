@@ -232,6 +232,38 @@ class TradingEngineIntegrationTest {
     }
 
     @Test
+    void ordersFromManyUsersAtOnceAllSucceed() throws Exception {
+        int userCount = 60;
+        List<String> userIds = new ArrayList<>(userCount);
+        for (int i = 0; i < userCount; i++) {
+            userIds.add(createUser("burst" + i, TradingConstants.INITIAL_BALANCE_USDT).getId());
+        }
+        OrderDtos.CreateOrderRequest order = new OrderDtos.CreateOrderRequest(
+                SymbolCode.ETHUSDT, OrderSide.BUY, OrderType.MARKET, MarginMode.ISOLATED,
+                10, 0.1, null, false, null, null
+        );
+
+        CountDownLatch gate = new CountDownLatch(1);
+        ExecutorService callers = Executors.newFixedThreadPool(userCount);
+        try {
+            List<Future<OrderDtos.CreateOrderResponse>> results = new ArrayList<>(userCount);
+            for (String userId : userIds) {
+                results.add(callers.submit(() -> {
+                    gate.await();
+                    return tradingEngineService.placeOrder(userId, order);
+                }));
+            }
+            gate.countDown();
+            for (Future<OrderDtos.CreateOrderResponse> result : results) {
+                assertThat(result.get(30, TimeUnit.SECONDS).order().status()).isEqualTo(OrderStatus.FILLED);
+            }
+        } finally {
+            callers.shutdownNow();
+        }
+        assertThat(positionRepository.count()).isEqualTo(userCount);
+    }
+
+    @Test
     void marketLongShortOneWayAddPartialCloseFlipAndClose() throws Exception {
         UserEntity user = createUser("oneway", TradingConstants.INITIAL_BALANCE_USDT);
         Cookie cookie = authCookie(user);

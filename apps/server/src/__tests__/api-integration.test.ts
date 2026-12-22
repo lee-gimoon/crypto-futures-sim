@@ -1781,6 +1781,46 @@ describe('API & WebSocket Layer 2 integration tests', () => {
     expect(throttled.json<ApiErrorResponse>().error.code).toBe('RATE_LIMITED');
   });
 
+  it('enforces login limits for concurrent attempts without throttling correct logins', async () => {
+    await registerUser('race@test.local', 'race_user');
+    const loginAll = async (count: number, password: (i: number) => string, ip: string) => {
+      const responses = await Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          app.inject({
+            method: 'POST',
+            url: '/api/auth/login',
+            remoteAddress: ip,
+            payload: { email: 'race@test.local', password: password(i) },
+          }),
+        ),
+      );
+      const counts: Record<number, number> = {};
+      for (const { statusCode } of responses) {
+        counts[statusCode] = (counts[statusCode] ?? 0) + 1;
+      }
+      return counts;
+    };
+
+    // More than both the per-email (10) and per-IP (30) limits
+    expect(await loginAll(40, () => 'password123', '10.0.0.1')).toEqual({ 200: 40 });
+    expect(await loginAll(100, (i) => `wrong-${i}`, '10.0.0.2')).toEqual({ 401: 10, 429: 90 });
+  }, 30_000);
+
+  it('limits concurrent failed logins per IP across different emails', async () => {
+    const responses = await Promise.all(
+      Array.from({ length: 60 }, (_, i) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          remoteAddress: '10.0.0.3',
+          payload: { email: `spray${i}@test.local`, password: 'wrong-password' },
+        }),
+      ),
+    );
+    expect(responses.filter((r) => r.statusCode === 401)).toHaveLength(30);
+    expect(responses.filter((r) => r.statusCode === 429)).toHaveLength(30);
+  }, 30_000);
+
   it('rejects /ws handshakes from foreign browser origins', async () => {
     await expect(
       app.injectWS('/ws', { headers: { origin: 'https://evil.example' } }),

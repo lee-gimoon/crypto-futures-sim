@@ -30,8 +30,15 @@ import com.cryptofuturessim.error.AppException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
@@ -269,6 +276,54 @@ class AuthSecurityIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"))
                 .andExpect(jsonPath("$.error.message").value("이메일 또는 비밀번호가 올바르지 않습니다."));
+    }
+
+    private List<Integer> loginConcurrently(int count, String email, IntFunction<String> password, String ip)
+            throws Exception {
+        CountDownLatch gate = new CountDownLatch(1);
+        ExecutorService callers = Executors.newFixedThreadPool(count);
+        try {
+            List<Future<Integer>> results = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                String body = "{\"email\":\"%s\",\"password\":\"%s\"}".formatted(email, password.apply(i));
+                results.add(callers.submit(() -> {
+                    gate.await();
+                    return mockMvc.perform(post("/api/auth/login")
+                                    .with(req -> {
+                                        req.setRemoteAddr(ip);
+                                        return req;
+                                    })
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body))
+                            .andReturn().getResponse().getStatus();
+                }));
+            }
+            gate.countDown();
+            List<Integer> statuses = new ArrayList<>(count);
+            for (Future<Integer> result : results) {
+                statuses.add(result.get(30, TimeUnit.SECONDS));
+            }
+            return statuses;
+        } finally {
+            callers.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentWrongLoginsCannotExceedTheFailureLimit() throws Exception {
+        List<Integer> statuses = loginConcurrently(50, "burst@test.com", i -> "wrong-" + i, "10.0.0.1");
+        assertThat(statuses).filteredOn(status -> status == 401).hasSize(10);
+        assertThat(statuses).filteredOn(status -> status == 429).hasSize(40);
+    }
+
+    @Test
+    void concurrentCorrectLoginsAreNeverThrottled() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"many@test.com\",\"password\":\"password123\",\"nickname\":\"many\"}"))
+                .andExpect(status().isCreated());
+        // More than both the per-email (10) and per-IP (30) limits
+        assertThat(loginConcurrently(40, "many@test.com", i -> "password123", "10.0.0.2")).containsOnly(200);
     }
 
     @Test

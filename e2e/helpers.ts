@@ -122,7 +122,8 @@ export function parseUsdtText(raw: string): number {
 
 export async function readAvailableBalance(page: Page): Promise<number> {
   const locator = page.getByTestId('available-balance');
-  await expect(locator).toBeVisible();
+  // Shows "-- USDT" until the session is restored after a page load
+  await expect(locator).toContainText(/\d/);
   const text = await locator.innerText();
   return parseUsdtText(text);
 }
