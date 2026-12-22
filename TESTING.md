@@ -1,6 +1,6 @@
 # CryptoFutures Sim — 테스트 목록 & 파이프라인 가이드 (`TESTING.md`)
 
-> 이 문서는 **CryptoFutures Sim** 프로젝트의 전체 테스트 구성(44개 파일 · 312개 실행 케이스, 별도로 Spring JUnit 11개 파일 · 120개 케이스)과 **로컬 PC**(`Stop` 훅 · `test:regression` · `pre-commit`) ↔ **GitHub Actions CI**(`ci.yml`)의 정확한 실행 순서 및 동작 방식을 정리한 기준 문서입니다.
+> 이 문서는 **CryptoFutures Sim** 프로젝트의 전체 테스트 구성(52개 파일 · 389개 실행 케이스, 별도로 Spring JUnit 13개 파일 · 146개 케이스)과 **로컬 PC**(`Stop` 훅 · `test:regression` · `pre-commit`) ↔ **GitHub Actions CI**(`ci.yml`)의 정확한 실행 순서 및 동작 방식을 정리한 기준 문서입니다.
 
 ---
 
@@ -14,7 +14,7 @@
   3. ESLint
   4. Typecheck (shared 빌드 → server → web → e2e)
   5. Production Build (shared → server → web)
-  6. Vitest 285개 + V8 커버리지 임계치
+  6. Vitest 362개 + V8 커버리지 임계치
   7. Playwright E2E 27개 (프로덕션 dist/ 대상, MARKET_MODE=mock)
   └─ ALL PASS 시 .git/antigravity-regression-receipt.json 영수증 자동 기록 (Stop 훅이 1초 대조)
            │
@@ -35,27 +35,28 @@
   ├─ Job 1: Audit, Static Checks, Build & Vitest (1~6단계 + PR diff 감사 + 커버리지 업로드)
   │    │  (Job 1 성공 시에만 진행: needs)
   │    ▼
-  └─ Job 2: Playwright E2E Regression (전체 빌드 → 프로덕션 dist/ 대상 E2E 27개, 실패 시 리포트 업로드)
+  ├─ Job 2: Playwright E2E Regression (전체 빌드 → 프로덕션 dist/ 대상 E2E 27개, 실패 시 리포트 업로드)
+  └─ Job 3: Spring Boot JUnit & Playwright E2E (Job 1과 동시에 시작)
 ```
 
 > 모든 자동화 단계는 **Fail-Fast(앞 단계가 1개라도 실패하면 즉시 중단)** 방식으로 동작합니다.
 
 ---
 
-## 2. 테스트 분야별 구성 요약 (총 44개 파일 · 312개 케이스)
+## 2. 테스트 분야별 구성 요약 (총 52개 파일 · 389개 케이스)
 
 | 분야 (테스트 유형) | 도구 / 환경 | 파일 수 | 실행 케이스 수 | 역할 |
 |---|---|---:|---:|---|
 | **0. 정적 검증 & 가드레일** | `audit-guardrails.mjs`, `stop-regression-gate.mjs`, ESLint, `tsc`, Vite Build | - | - | `any`·우회 주석·테스트 변조·하네스 파일 임의 수정 차단, 에이전트 종료 시 회귀 통과 영수증 강제, 문법·타입·빌드 검증 |
-| **1. 단위 테스트 (Unit)** | Vitest (`node` / `jsdom` 유틸) | 16개 | 137개 | 선물 수식, 기술지표(`EMA`/`RSI`/`ATR`/지지·저항/호가 불균형), 코파일럿 가드레일·심볼 인텐트·의도 라우터·파생 클라이언트·Rate Limiter·Gemini 2-스텝 스트리밍 파서·SSE 파서, 설정 검증, 가드레일·DB 푸시·`Stop` 훅 영수증 스크립트, 포매터, 캔들·초기 표시 여백·수평선 계산, 주문 폼 수학, 피드 파싱/복구, WS 클라이언트 |
+| **1. 단위 테스트 (Unit)** | Vitest (`node` / `jsdom` 유틸) | 19개 | 157개 | 선물 수식, 기술지표(`EMA`/`RSI`/`ATR`/지지·저항/호가 불균형), 코파일럿 가드레일·심볼 인텐트·의도 라우터·파생 클라이언트·Rate Limiter·Gemini 2-스텝 스트리밍 파서·SSE 파서, 설정 검증, 가드레일·DB 푸시·`Stop` 훅 영수증 스크립트, 포매터, 캔들·초기 표시 여백·수평선 계산, 주문 폼 수학, 피드 파싱/복구, WS 클라이언트·재연결 후 데이터 재조회, API 오류 처리 |
 | **2. 속성 기반 테스트 (Property-Based)** | Vitest + `fast-check` | 2개 | 13개 *(무작위 3,250회)* | 수학 불변식(청산가·uPnL·슬라이더·펀딩피 배분·격리 마진 제거/레버리지 조정 항등식) 전수 퍼징 |
-| **3. 상태 스토어 테스트 (Store Unit)** | Vitest (`node`) | 3개 | 24개 | Zustand `auth-store`, `trading-store`, `market-store`, `copilot-store`(패널 너비 클램프·리셋·`text_delta` 누적·계좌 리셋 만료 연동) 동기화 |
-| **4. React 컴포넌트·라우팅 테스트 (Component)** | Vitest (`jsdom`) + Testing Library | 12개 | 50개 | `MarketTickerBar`(심볼 상자·등락률 클릭 전환), `OrderForm`(연속 슬라이더·TP/SL 빠른 `%` 프리셋·롱/숏 분리 미리보기), `OrderBook`(보기 필터·스프레드·잔량 비율 바), `PositionsTable`, `TpSlModal`, `PositionManagementModals`, `FundingHistoryTable`, `FeedStatusBadge`, `CopilotDrawer`(내부 스크롤 격리·심볼별 정석 질문·실시간 스트리밍 버블), `CopilotMarkdown`, `CopilotActionCard`/`CopilotMessageItem`/`CopilotSettingsPanel`, `auth-redirect` 인터랙션·토스트 불변식 |
-| **5. 백엔드 엔진·API·WS 통합 테스트 (Integration)** | Vitest (`node`) + 임시 SQLite/Prisma + Fastify `inject`/`injectWS` | 6개 | 61개 | `TradingEngine`, `LiquidationMonitor`, `FundingMonitor`, 포지션 관리(격리 마진·라이브 레버리지·부분/지정가 청산), 폴백 중 축소·청산 전용 정책·미체결 주문 시 마진 모드 변경 차단·reduceOnly 자동 축소·평균 진입가 정밀도, `UserLock`, 전체 REST/WS 계약, 로그인 시도 제한·WS Origin 검사, AI 코파일럿 REST/SSE/가드레일/`PRICE_DRIFT`/Rate Limit 통합, 테스트 제어 보안 |
+| **3. 상태 스토어 테스트 (Store Unit)** | Vitest (`node`) | 4개 | 40개 | Zustand `auth-store`, `trading-store`, `market-store`, `copilot-store`(패널 너비 클램프·리셋·`text_delta` 누적·계좌 리셋 만료 연동) 동기화 |
+| **4. React 컴포넌트·라우팅 테스트 (Component)** | Vitest (`jsdom`) + Testing Library | 15개 | 67개 | `MarketTickerBar`(심볼 상자·등락률 클릭 전환), `OrderForm`(연속 슬라이더·TP/SL 빠른 `%` 프리셋·롱/숏 분리 미리보기), `OrderBook`(보기 필터·스프레드·잔량 비율 바), `PositionsTable`, `TpSlModal`, `PositionManagementModals`, `FundingHistoryTable`, `FeedStatusBadge`, `CopilotDrawer`(내부 스크롤 격리·심볼별 정석 질문·실시간 스트리밍 버블), `CopilotMarkdown`, `CopilotActionCard`/`CopilotMessageItem`/`CopilotSettingsPanel`, `auth-redirect` 인터랙션·토스트 불변식, `FuturesChart` 재연결 후 다시 그리기, 주문·체결 표, 거래·포트폴리오·리더보드 페이지 |
+| **5. 백엔드 엔진·API·WS 통합 테스트 (Integration)** | Vitest (`node`) + 임시 SQLite/Prisma + Fastify `inject`/`injectWS` | 7개 | 85개 | `TradingEngine`, `LiquidationMonitor`, `FundingMonitor`, 포지션 관리(격리 마진·라이브 레버리지·부분/지정가 청산), 폴백 중 축소·청산 전용 정책·미체결 주문 시 마진 모드 변경 차단·reduceOnly 자동 축소·평균 진입가 정밀도, `UserLock`, 전체 REST/WS 계약, 로그인 시도 제한·프록시 헤더(`TRUST_PROXY`)·`Secure` 쿠키·WS Origin 검사, AI 코파일럿 REST/SSE/가드레일/`PRICE_DRIFT`/Rate Limit 통합, 테스트 제어 보안 |
 | **6. 브라우저 E2E 회귀 테스트 (End-to-End)** | Playwright Chromium (`MARKET_MODE=mock`, 격리 포트 `4001`/`5174`) | 5개 | 27개 | 실제 브라우저 UI·DB 영속성·WS 실시간 체결/TP·SL/펀딩피/강제청산·포지션 관리·AI 코파일럿 Push 도킹 비겹침/리사이즈/압축·와이드 전환/내부 스크롤 격리 및 전 시나리오·콘솔/네트워크 0에러 |
-| **총합 (자동화 테스트)** | **Vitest 39개 + Playwright 5개** | **44개** | **312개** | `it.each(...)` 확장 케이스 포함 실제 실행 수 기준 |
+| **총합 (자동화 테스트)** | **Vitest 47개 + Playwright 5개** | **52개** | **389개** | `it.each(...)` 확장 케이스 포함 실제 실행 수 기준 |
 
-> Spring Boot 코어 백엔드(`services/server-spring`)의 JUnit 5 테스트 **11개 파일 · 120개 케이스**(`npm run test:spring`)와 Spring 대상 Playwright E2E **4개 스펙 · 21개 케이스**(`npm run test:e2e:spring`)는 위 총합에 포함하지 않으며, `test:regression`·CI가 아닌 별도 명령으로 실행합니다.
+> Spring Boot 코어 백엔드(`services/server-spring`)의 JUnit 5 테스트 **13개 파일 · 146개 케이스**(`npm run test:spring`)와 Spring 대상 Playwright E2E **4개 스펙 · 21개 케이스**(`npm run test:e2e:spring`)는 위 총합에 포함하지 않으며, 로컬 `test:regression`에는 들어 있지 않고 별도 명령과 CI의 `spring-backend` Job으로 실행합니다.
 
 ---
 
@@ -75,7 +76,7 @@
 | **3** | **ESLint** | `npm run lint` | [`eslint.config.mjs`](./eslint.config.mjs) 기준 JS/TS/React Hooks 규칙 0에러 |
 | **4** | **Typecheck** | `npm run typecheck` | ① `shared` 빌드(`dist/index.d.ts` 생성 + 타입체크) → ② `server` `--noEmit` → ③ `web` `--noEmit` → ④ `e2e` ([`tsconfig.e2e.json`](./tsconfig.e2e.json)) `--noEmit` |
 | **5** | **Production Build** | `npm run build` | ① `shared` (`tsc`) → ② `server` (`tsc` → `apps/server/dist/index.js`) → ③ `web` (`vite build` → `apps/web/dist/`) |
-| **6** | **Vitest + Coverage** | `npm run test:coverage` | 워크스페이스 순차 실행 (**39개 파일 · 285개 케이스** + V8 커버리지 임계치 검증) |
+| **6** | **Vitest + Coverage** | `npm run test:coverage` | 워크스페이스 순차 실행 (**47개 파일 · 362개 케이스** + V8 커버리지 임계치 검증) |
 | **7** | **Playwright E2E** | `E2E_USE_BUILD=true npm run test:e2e` | **프로덕션 빌드**(`dist/index.js` + `vite preview`) 대상 Chromium E2E (**5개 파일 · 27개 케이스**) |
 
 #### 6단계(Vitest) 내부 실행 순서 · DB 격리 · 커버리지 임계치
@@ -125,7 +126,7 @@
 ### ④ [4단계] 원격 서버 검증 — GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))
 - **트리거**: `main`·`master` 브랜치 `push` 및 모든 `pull_request` (면제 대상인 `**/*.md` · `docs/` 이미지 · `.gitignore`/`.gitattributes`/`.editorconfig`/`.env.example`/`LICENSE`/`.vscode/**` 전용 변경은 `paths-ignore`로 자동 스킵, 동일 ref 중복 실행 시 이전 실행 자동 취소)
 - **실행 환경**: GitHub 클라우드 클린 Linux (`ubuntu-latest`, Node.js 24)
-- **2개 Job 직렬 의존 (`needs: static-unit-integration`)**:
+- **3개 Job (Job 2는 `needs: static-unit-integration`, Job 3은 독립 실행)**:
   1. **Job 1 — `Audit, Static Checks, Build & Vitest`**
      1. `Checkout (fetch-depth: 0)` → `Setup Node 24` → `npm ci`
      2. `npm run audit:guardrails`
@@ -134,7 +135,7 @@
      5. `npm run lint`
      6. `npm run typecheck` (`shared` 선행 빌드 → `server` → `web` → `e2e`)
      7. `npm run build` (`shared` → `server` → `web`)
-     8. `npm run test:coverage` (Vitest 285개 + V8 커버리지 임계치 검증)
+     8. `npm run test:coverage` (Vitest 362개 + V8 커버리지 임계치 검증)
      9. `vitest-coverage` 아티팩트 업로드 (`always`)
   2. **Job 2 — `Playwright E2E Regression (Deterministic Mock)`** *(Job 1 통과 시에만 실행)*
      1. `Checkout` → `Setup Node 24` → `npm ci`
@@ -143,6 +144,12 @@
      4. Playwright Chromium 캐시 복원 / 설치 (`~/.cache/ms-playwright`)
      5. `E2E_USE_BUILD=true npm run test:e2e` (프로덕션 빌드 대상 27개 E2E 실행)
      6. *(실패 시)* `playwright-report` / `test-results` 아티팩트 업로드
+  3. **Job 3 — `Spring Boot JUnit & Playwright E2E`** *(Job 1과 동시에 실행)*
+     1. `Checkout` → `Setup Java 21` (Gradle 캐시)
+     2. `./gradlew test` (JUnit 146개) → `./gradlew bootJar`
+     3. `Setup Node 24` → `npm ci` → Playwright Chromium 복원 / 설치
+     4. `npm run test:e2e:spring` (Spring 서버 대상 21개 E2E 실행)
+     5. *(실패 시)* JUnit·Playwright 리포트 아티팩트 업로드
 
 ---
 
@@ -152,7 +159,7 @@
 |---|---|---|
 | **실행 위치 / OS** | 개발자 PC (Windows/macOS/Linux) | GitHub 클린 리눅스 (`ubuntu-latest`) |
 | **의존성 설치** | 기존 로컬 `node_modules` 재사용 | 매 실행마다 `npm ci`로 완전 클린 설치 |
-| **실행 구조** | 7단계 단일 순차 실행 | 2개 Job 분리 (`Job 1` 성공 후 `Job 2` 실행) |
+| **실행 구조** | 7단계 단일 순차 실행 | 3개 Job 분리 (`Job 1` 성공 후 `Job 2` 실행, Spring `Job 3`은 동시 실행) |
 | **Diff 변조 감사** | `pre-commit` 시 `--staged` 감사 | PR일 때 `base.sha...HEAD` `--diff` 감사 |
 | **E2E 실행 대상** | 프로덕션 빌드 (`E2E_USE_BUILD=true`) | 프로덕션 빌드 (`E2E_USE_BUILD=true`) |
 | **E2E 재시도 / 엄격도** | `retries: 0`, `forbidOnly: false` | `retries: 2`, `forbidOnly: true`, 첫 재시도 `trace` 저장 |
@@ -175,8 +182,8 @@ npm run audit:guardrails:strict # 억제 주석·any·테스트 변조 + 워킹�
 npm run lint                    # ESLint 전체 검사
 npm run typecheck               # shared 빌드 + server / web / e2e 타입체크
 npm run build                   # 전체 프로덕션 빌드
-npm test                        # Vitest 285개 테스트 (커버리지 없이 빠르게)
-npm run test:coverage           # Vitest 285개 + V8 커버리지 임계치 검증
+npm test                        # Vitest 362개 테스트 (커버리지 없이 빠르게)
+npm run test:coverage           # Vitest 362개 + V8 커버리지 임계치 검증
 npm run test:e2e                # Playwright E2E 단독 실행 (개발 서버 tsx + vite dev 기반)
 
 # Spring Boot 3.4 (Java 21) 코어 백엔드 병행 검증 (Phase 1)
