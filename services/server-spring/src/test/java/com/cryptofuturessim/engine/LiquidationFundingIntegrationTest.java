@@ -27,6 +27,7 @@ import com.cryptofuturessim.domain.repository.TradeRepository;
 import com.cryptofuturessim.domain.repository.UserRepository;
 import com.cryptofuturessim.domain.repository.UserSymbolPreferenceRepository;
 import com.cryptofuturessim.market.BinanceFeed;
+import com.cryptofuturessim.market.MarketEvents;
 import com.cryptofuturessim.market.MarketHub;
 import com.cryptofuturessim.market.MarketMode;
 import com.cryptofuturessim.market.MockMarketFeed;
@@ -42,6 +43,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -656,6 +660,128 @@ class LiquidationFundingIntegrationTest {
         assertThat(repeat.settledCount()).isEqualTo(0);
         assertThat(repeat.liquidatedCount()).isEqualTo(0);
         assertThat(fundingPaymentRepository.count()).isEqualTo(3);
+    }
+
+    /** Fails whichever user is locked first, {@code failures} times. */
+    private static final class FlakyUserLock extends UserLock {
+        final AtomicInteger failuresLeft;
+        volatile String brokenUserId;
+
+        FlakyUserLock(int failures) {
+            this.failuresLeft = new AtomicInteger(failures);
+        }
+
+        @Override
+        public <T> T withLock(String userId, Supplier<T> action) {
+            if (brokenUserId == null) {
+                brokenUserId = userId;
+            }
+            if (userId.equals(brokenUserId) && failuresLeft.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                throw new IllegalStateException("boom");
+            }
+            return super.withLock(userId, action);
+        }
+    }
+
+    /** Mock-mode hub that lets a test fire a funding rollover event directly. */
+    private static final class FundingEventHub extends MarketHub {
+        private volatile Consumer<MarketEvents.MarketFundingEvent> listener;
+
+        FundingEventHub() {
+            super(MarketMode.MOCK);
+        }
+
+        @Override
+        public void onFunding(Consumer<MarketEvents.MarketFundingEvent> listener) {
+            this.listener = listener;
+        }
+
+        void emitFunding(long fundingTime) {
+            listener.accept(new MarketEvents.MarketFundingEvent(
+                    SymbolCode.BTCUSDT, fundingTime, 0.001, 95_000.0));
+        }
+    }
+
+    private void createThreeBtcLongs(MarginMode marginMode, double isolatedMargin, Instant openedAt) {
+        for (String name : List.of("a", "b", "c")) {
+            UserEntity user = createUser("isolate_" + name + "@test.com", "isolate_" + name, 10_000.0);
+            createPosition(user.getId(), SymbolCode.BTCUSDT, PositionSide.LONG, marginMode,
+                    20, 0.1, 95_000.0, isolatedMargin, null, null, openedAt);
+        }
+    }
+
+    @Test
+    void liquidationOfOtherUsersContinuesWhenOneUserFails() {
+        createThreeBtcLongs(MarginMode.ISOLATED, 475.0, Instant.parse("2026-06-01T00:00:00Z"));
+        FlakyUserLock flakyLock = new FlakyUserLock(1);
+        LiquidationMonitor monitor = new LiquidationMonitor(
+                orderRepository, positionRepository, userRepository, tradeRepository,
+                ledgerEntryRepository, marketHub, flakyLock, accountQueryService, fillExecutor,
+                liquidationSettlementService, engineMapper, transactionManager
+        );
+        liquidationMonitor.stop();
+        try {
+            marketHub.setPrice(SymbolCode.BTCUSDT, 80_000.0);
+            monitor.start();
+            monitor.processTick(SymbolCode.BTCUSDT);
+            assertThat(positionRepository.findAll())
+                    .extracting(PositionEntity::getUserId)
+                    .containsExactly(flakyLock.brokenUserId);
+
+            // The failed user recovers on the next tick
+            monitor.processTick(SymbolCode.BTCUSDT);
+            assertThat(positionRepository.count()).isZero();
+        } finally {
+            monitor.stop();
+            liquidationMonitor.start();
+        }
+    }
+
+    @Test
+    void scheduledFundingSettlesOthersAndRetriesTheFailedUser() throws Exception {
+        long fundingTime = System.currentTimeMillis() - 1_000L;
+        createThreeBtcLongs(MarginMode.CROSS, 0.0, Instant.ofEpochMilli(fundingTime - 10_000L));
+        FundingEventHub hub = new FundingEventHub();
+        FundingMonitor monitor = new FundingMonitor(
+                positionRepository, hub, new FlakyUserLock(2), fundingSettlementService, 20L, 20L
+        );
+        monitor.start();
+        try {
+            hub.emitFunding(fundingTime);
+            monitor.waitForPending();
+            assertThat(fundingPaymentRepository.findAll())
+                    .extracting(FundingPaymentEntity::getUserId)
+                    .doesNotHaveDuplicates()
+                    .hasSize(3);
+            assertThat(userRepository.findAll())
+                    .extracting(UserEntity::getWalletBalance)
+                    .containsOnly(9_990.5);
+        } finally {
+            monitor.stop();
+        }
+    }
+
+    @Test
+    void fundingMonitorStopsPromptlyWhileRetryIsPending() throws Exception {
+        long fundingTime = System.currentTimeMillis() - 1_000L;
+        createThreeBtcLongs(MarginMode.CROSS, 0.0, Instant.ofEpochMilli(fundingTime - 10_000L));
+        FundingEventHub hub = new FundingEventHub();
+        FundingMonitor monitor = new FundingMonitor(
+                positionRepository, hub, new FlakyUserLock(Integer.MAX_VALUE),
+                fundingSettlementService, 1_000L, 60_000L
+        );
+        monitor.start();
+        hub.emitFunding(fundingTime);
+        long deadline = System.currentTimeMillis() + 3_000L;
+        while (fundingPaymentRepository.count() < 2 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L);
+        }
+        Thread.sleep(50L);
+
+        long stopStart = System.nanoTime();
+        monitor.stop();
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stopStart)).isLessThan(2_000L);
+        assertThat(fundingPaymentRepository.count()).isEqualTo(2);
     }
 
     @Test

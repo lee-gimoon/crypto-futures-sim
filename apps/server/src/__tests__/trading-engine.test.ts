@@ -2631,4 +2631,47 @@ describe('TradingEngine & LiquidationMonitor integration tests', () => {
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_MARGIN' });
     expect(await engine.getPositions(userId)).toHaveLength(0);
   });
+
+  it('keeps liquidating other users when evaluating one user throws', async () => {
+    const order = {
+      symbol: 'BTCUSDT' as const,
+      side: 'BUY' as const,
+      type: 'MARKET' as const,
+      marginMode: 'ISOLATED' as const,
+      leverage: 20,
+      quantity: 0.1,
+    };
+    const userIds = [
+      await createTestUser('isolate-a'),
+      await createTestUser('isolate-b'),
+      await createTestUser('isolate-c'),
+    ];
+    for (const userId of userIds) await engine.placeOrder(userId, order);
+
+    // Fail whichever user the monitor visits first
+    let brokenUserId: string | null = null;
+    const realWithLock = userLock.withLock.bind(userLock);
+    const lockSpy = vi.spyOn(userLock, 'withLock').mockImplementation((userId, action) => {
+      brokenUserId ??= userId;
+      return userId === brokenUserId
+        ? Promise.reject(new Error('boom'))
+        : realWithLock(userId, action);
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      marketHub.setPrice('BTCUSDT', 80000);
+      await monitor.waitForPending();
+
+      const open = await prisma.position.findMany({ select: { userId: true } });
+      expect(open).toEqual([{ userId: brokenUserId }]);
+      expect(errorLog).toHaveBeenCalled();
+    } finally {
+      lockSpy.mockRestore();
+      errorLog.mockRestore();
+    }
+
+    // The failed user recovers on the next tick
+    await monitor.processTick('BTCUSDT');
+    expect(await prisma.position.count()).toBe(0);
+  });
 });

@@ -665,6 +665,132 @@ class MarketFeedTest {
         }
     }
 
+    private static BinanceFeed.Options fastOptions(long staleTimeoutMs) {
+        return new BinanceFeed.Options(
+                "https://fapi.binance.com",
+                BinanceFeed.BINANCE_MARKET_WS_BASE,
+                BinanceFeed.BINANCE_PUBLIC_WS_BASE,
+                200L,
+                200L,
+                200L,
+                400L,
+                staleTimeoutMs
+        );
+    }
+
+    private static void sendMark(FakeBinanceTransport transport, SymbolCode symbol, String extra) {
+        BinanceFeed.WsCallbacks cb = transport.activeMarketCallbacks.get();
+        if (cb != null) {
+            cb.onMessage("""
+                    {"stream":"%s@markPrice@1s","data":{"e":"markPriceUpdate","s":"%s","p":"62000","E":%d%s}}
+                    """.formatted(symbol.name().toLowerCase(), symbol, System.currentTimeMillis(), extra));
+        }
+    }
+
+    @Test
+    void silentMarketStreamIsDroppedAndPricesResyncOnReconnect() throws Exception {
+        FakeBinanceTransport transport = new FakeBinanceTransport(62000.0);
+        MarketHub hub = new MarketHub(
+                MarketMode.LIVE, new MockMarketFeed.Options(1000L, false, Map.of(), 42L), fastOptions(400L), transport
+        );
+        List<MarketHubStatusChangeEvent> disconnects = new CopyOnWriteArrayList<>();
+        hub.onStatusChange(ev -> {
+            if (ev.feedSource() == FeedSource.DISCONNECTED) {
+                disconnects.add(ev);
+            }
+        });
+        try {
+            hub.start();
+            for (int i = 0; i < 18; i++) {
+                for (SymbolCode symbol : SymbolCode.values()) {
+                    sendMark(transport, symbol, "");
+                }
+                Thread.sleep(50L);
+            }
+            assertThat(disconnects).isEmpty();
+            assertThat(hub.isReadyForTrading()).isTrue();
+
+            // BTC goes silent while the socket stays open and other symbols keep updating
+            transport.btcPrice = 58000.0;
+            long deadline = System.currentTimeMillis() + 2000L;
+            while (disconnects.isEmpty() && System.currentTimeMillis() < deadline) {
+                sendMark(transport, SymbolCode.ETHUSDT, "");
+                sendMark(transport, SymbolCode.SOLUSDT, "");
+                Thread.sleep(20L);
+            }
+            assertThat(disconnects).hasSize(1);
+            assertThat(disconnects.getFirst().reason()).contains("BTCUSDT");
+            assertThat(hub.isReadyForTrading()).isFalse();
+            assertThat(hub.isLiquidationMonitoringActive()).isFalse();
+
+            waitUntil(() -> hub.getFeedSource() == FeedSource.BINANCE_LIVE, 2000L);
+            assertThat(hub.getMarkPrice(SymbolCode.BTCUSDT)).isEqualTo(58000.0);
+        } finally {
+            hub.stop();
+        }
+    }
+
+    @Test
+    void silentDepthStreamReconnectsOnlyTheDepthSocket() throws Exception {
+        FakeBinanceTransport transport = new FakeBinanceTransport(62000.0);
+        BinanceFeed feed = new BinanceFeed(fastOptions(300L), transport, objectMapper);
+        List<MarketEvents.FeedStatusChangeEvent> statuses = new CopyOnWriteArrayList<>();
+        feed.onStatusChange(statuses::add);
+        try {
+            feed.start();
+            long deadline = System.currentTimeMillis() + 3000L;
+            while (transport.publicConnectCount.get() < 2 && System.currentTimeMillis() < deadline) {
+                for (SymbolCode symbol : SymbolCode.values()) {
+                    sendMark(transport, symbol, "");
+                }
+                Thread.sleep(20L);
+            }
+            assertThat(transport.publicConnectCount.get()).isEqualTo(2);
+            assertThat(statuses).allMatch(MarketEvents.FeedStatusChangeEvent::connected);
+        } finally {
+            feed.stop();
+        }
+    }
+
+    @Test
+    void reconnectReplacesCandlesAndStillEmitsFundingThatRolledOverOffline() throws Exception {
+        FakeBinanceTransport transport = new FakeBinanceTransport(62000.0);
+        long fundingTime = System.currentTimeMillis() + 100L;
+        long nextSlot = fundingTime + 28_800_000L;
+        transport.nextFundingOverride = fundingTime;
+        transport.fundingRate = "0.002";
+        transport.candleTimeMs = 1_700_000_000_000L;
+        BinanceFeed feed = new BinanceFeed(fastOptions(10_000L), transport, objectMapper);
+        List<MarketFundingEvent> fundingEvents = new CopyOnWriteArrayList<>();
+        feed.onFunding(fundingEvents::add);
+        try {
+            feed.start();
+            assertThat(feed.getKlines(SymbolCode.BTCUSDT, KlineInterval._5M, 300)).hasSize(1);
+
+            transport.nextFundingOverride = nextSlot;
+            transport.fundingRate = "0.0001";
+            transport.candleTimeMs = 1_700_003_600_000L;
+            transport.failingKlineInterval = "5m";
+            transport.dropMarketWs("gap");
+            assertThat(feed.isConnected()).isFalse();
+            waitUntil(feed::isConnected, 2000L);
+
+            assertThat(feed.getKlines(SymbolCode.BTCUSDT, KlineInterval._1M, 300))
+                    .extracting(CandleDto::time)
+                    .containsExactly(1_700_003_600L);
+            assertThat(feed.getKlines(SymbolCode.BTCUSDT, KlineInterval._5M, 300)).isEmpty();
+
+            String rolled = ",\"r\":\"0.0001\",\"T\":" + nextSlot;
+            sendMark(transport, SymbolCode.BTCUSDT, rolled);
+            sendMark(transport, SymbolCode.BTCUSDT, rolled);
+            assertThat(fundingEvents).hasSize(1);
+            assertThat(fundingEvents.getFirst().fundingTime()).isEqualTo(fundingTime);
+            assertThat(fundingEvents.getFirst().fundingRate()).isEqualTo(0.002);
+        } finally {
+            feed.stop();
+        }
+    }
+
     private static void waitUntil(java.util.function.BooleanSupplier condition, long timeoutMs)
             throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -684,7 +810,11 @@ class MarketFeedTest {
         final AtomicInteger publicConnectCount = new AtomicInteger();
         final AtomicReference<BinanceFeed.WsCallbacks> activeMarketCallbacks = new AtomicReference<>();
         final AtomicReference<BinanceFeed.WsCallbacks> activePublicCallbacks = new AtomicReference<>();
-        private final double btcPrice;
+        volatile double btcPrice;
+        volatile long nextFundingOverride = 0L;
+        volatile String fundingRate = "0.0001";
+        volatile long candleTimeMs = 0L;
+        volatile String failingKlineInterval = null;
 
         FakeBinanceTransport(double btcPrice) {
             this.btcPrice = btcPrice;
@@ -715,17 +845,19 @@ class MarketFeedTest {
                 );
             }
             if (url.contains("/fapi/v1/premiumIndex")) {
-                long nextFunding = MarketEvents.getNextFundingTimeMs(now);
+                long nextFunding = nextFundingOverride > 0L
+                        ? nextFundingOverride
+                        : MarketEvents.getNextFundingTimeMs(now);
                 return """
                         [
-                          {"symbol":"BTCUSDT","markPrice":"%.1f","indexPrice":"%.1f","lastFundingRate":"0.0001","nextFundingTime":%d,"time":%d},
-                          {"symbol":"ETHUSDT","markPrice":"%.1f","indexPrice":"%.1f","lastFundingRate":"0.0001","nextFundingTime":%d,"time":%d},
-                          {"symbol":"SOLUSDT","markPrice":"%.1f","indexPrice":"%.1f","lastFundingRate":"0.0001","nextFundingTime":%d,"time":%d}
+                          {"symbol":"BTCUSDT","markPrice":"%.1f","indexPrice":"%.1f","lastFundingRate":"%s","nextFundingTime":%d,"time":%d},
+                          {"symbol":"ETHUSDT","markPrice":"%.1f","indexPrice":"%.1f","lastFundingRate":"%s","nextFundingTime":%d,"time":%d},
+                          {"symbol":"SOLUSDT","markPrice":"%.1f","indexPrice":"%.1f","lastFundingRate":"%s","nextFundingTime":%d,"time":%d}
                         ]
                         """.formatted(
-                        btcPrice, btcPrice, nextFunding, now,
-                        ethPrice, ethPrice, nextFunding, now,
-                        solPrice, solPrice, nextFunding, now
+                        btcPrice, btcPrice, fundingRate, nextFunding, now,
+                        ethPrice, ethPrice, fundingRate, nextFunding, now,
+                        solPrice, solPrice, fundingRate, nextFunding, now
                 );
             }
             if (url.contains("/fapi/v1/depth")) {
@@ -741,10 +873,13 @@ class MarketFeedTest {
                         """.formatted(sym, now);
             }
             if (url.contains("/fapi/v1/klines")) {
+                if (failingKlineInterval != null && url.contains("interval=" + failingKlineInterval + "&")) {
+                    throw new IllegalStateException("klines failed");
+                }
                 double sym = url.contains("ETHUSDT") ? ethPrice : url.contains("SOLUSDT") ? solPrice : btcPrice;
                 return """
                         [[%d,"%.1f","%.1f","%.1f","%.1f","10"]]
-                        """.formatted(now - 60_000L, sym, sym + 10, sym - 10, sym);
+                        """.formatted(candleTimeMs > 0L ? candleTimeMs : now - 60_000L, sym, sym + 10, sym - 10, sym);
             }
             return "[]";
         }

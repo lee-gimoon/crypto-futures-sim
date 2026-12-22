@@ -285,7 +285,12 @@ public class LiquidationMonitor {
         userIds.addAll(posUsers);
 
         for (String userId : userIds) {
-            evaluateUserForSymbol(userId, symbol);
+            try {
+                evaluateUserForSymbol(userId, symbol);
+            } catch (RuntimeException ex) {
+                // One user's failure must not block the others; the next tick retries this user.
+                log.error("[LiquidationMonitor] Evaluation failed (user={}, symbol={})", userId, symbol, ex);
+            }
         }
     }
 
