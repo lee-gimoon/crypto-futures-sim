@@ -256,6 +256,7 @@ crypto-futures-sim/
 
 - **초기 시드**: `INITIAL_BALANCE_USDT = 10_000`
 - **수수료율**: `MAKER_FEE_RATE = 0.0002` (`0.02%`), `TAKER_FEE_RATE = 0.0005` (`0.05%`)
+- **주문 입력 상한**: `MAX_ORDER_QUANTITY = 1_000_000_000`, `MAX_ORDER_PRICE = 1_000_000_000` (`price * quantity`가 무한대로 넘쳐 증거금·수수료가 `0`으로 계산되는 것을 차단, 초과 시 `400`)
 - **지원 캔들 타임프레임**: `'1m' | '5m' | '15m' | '1h' | '4h' | '1d'`
 
 ### 3.2 핵심 선물 수학 공식 (`futures-math.ts`)
@@ -280,6 +281,7 @@ crypto-futures-sim/
    - `totalEquity = max(0, walletBalance + totalUPnL)`
    - `availableBalance = max(0, walletBalance - isolatedUsed - crossInitialMargin - orderLockedMargin + crossUPnL)`
    - 지정가 신규 주문 잠금 증거금: `reduceOnly ? 0 : (limitPrice * quantity / leverage) + (limitPrice * quantity * TAKER_FEE_RATE)`
+   - 신규 진입 한도(`calculateEntryMarginCapacity`): `CROSS`는 `availableBalance`, `ISOLATED`는 `min(availableBalance, walletBalance - isolatedUsed)`. 격리 증거금은 지갑에서 분리되는 확정 자금이므로 교차 미실현 수익(`crossUPnL`)으로 충당할 수 없으며, 시장가·지정가 접수·지정가 체결·반전 진입(기존 포지션 청산 후 잔고 기준)에 동일하게 적용함. 단, 보유 포지션과 반대 방향인 지정가는 접수 시 `availableBalance`만 확인하고, 반전 잔여 수량에 대한 한도는 체결 시점에 검사함.
 4. **격리 마진(`ISOLATED`) 강제청산**
    - 청산 조건: `isolatedMargin + uPnL <= quantity * markPrice * mmr`
    - 청산가(`liquidationPrice`):
@@ -325,7 +327,7 @@ crypto-futures-sim/
    - 다중 포지션 처리 순서: 수취(`+`) 포지션 → 교차(`CROSS`) 지불 → 격리(`ISOLATED`) 지불 순으로 처리함.
    - 잔고·증거금 반영(`allocateFundingPayment`):
      - **수취(`+`)**: 격리·교차 구분 없이 `walletBalance`에 전액 적립(`isolatedMargin` 유지).
-     - **교차(`CROSS`) 지불(`-`)**: `walletBalance`에서 차감하되 타 격리 포지션 증거금 합계(`otherIsolatedUsed`) 하한으로 클램프(`walletBalanceAfter = max(otherIsolatedUsed, walletBalance - cost)`).
+     - **교차(`CROSS`) 지불(`-`)**: `walletBalance`에서 차감하되 타 격리 포지션 증거금 합계(`otherIsolatedUsed`) 하한으로 클램프(`walletBalanceAfter = max(min(otherIsolatedUsed, walletBalance), walletBalance - cost)`, 지불이 잔고를 늘리지 않음).
      - **격리(`ISOLATED`) 지불(`-`)**: `usableAvailable = max(0, min(availableBalance, walletBalance - otherIsolatedUsed - isolatedMargin))`에서 우선 차감하고, 부족분만 해당 포지션의 `isolatedMargin`(0 하한)과 `walletBalance`에서 동시 차감해 타 포지션 증거금 침해를 차단함.
    - 청산 연동: 펀딩비 정산 직후 동일 `UserLock` 안에서 `settleUserLiquidations`를 즉시 실행해 격리 증거금 부족 또는 교차 자산 감소로 유지증거금 미달 시 즉시 강제청산함.
    - 회계 집계: `realizedPnl`은 기존 수수료(`totalFees`)와 동일하게 순수 매매 손익만 유지하고, `PortfolioStatsDto.totalFundingFee`로 현재 라운드(`createdAt > lastResetAt`) 누적 펀딩비를 별도 집계함(`walletBalance`·`totalEquity`·`ROI%`·`equityCurve`·리더보드 `ROI%`에는 자동 반영).

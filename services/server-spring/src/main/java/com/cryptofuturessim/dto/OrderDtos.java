@@ -57,8 +57,10 @@ public final class OrderDtos {
             @Max(value = TradingConstants.MAX_LEVERAGE, message = "레버리지는 최대 100x 이하여야 합니다.")
             int leverage,
             @Positive(message = "수량은 0보다 커야 합니다.")
+            @Max(value = TradingConstants.MAX_ORDER_QUANTITY, message = "주문 수량이 허용 범위를 초과했습니다.")
             double quantity,
             @Positive(message = "주문 가격은 0보다 커야 합니다.")
+            @Max(value = TradingConstants.MAX_ORDER_PRICE, message = "주문 가격이 허용 범위를 초과했습니다.")
             Double price,
             Boolean reduceOnly,
             @Positive(message = "익절가(TP)는 0보다 커야 합니다.")

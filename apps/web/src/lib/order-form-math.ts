@@ -1,5 +1,6 @@
 import {
   calculateCrossLiquidationPrice,
+  calculateEntryMarginCapacity,
   calculateFee,
   calculateInitialMargin,
   calculateIsolatedLiquidationPrice,
@@ -8,6 +9,8 @@ import {
   calculateOrderLockedMargin,
   calculateUnrealizedPnl,
   floorQuantity,
+  MAX_ORDER_PRICE,
+  MAX_ORDER_QUANTITY,
   MIN_LEVERAGE,
   roundPrice,
   roundQuantity,
@@ -123,6 +126,30 @@ export function notionalToQuantity(
   return floored;
 }
 
+type EntryAccount = Partial<Pick<AccountSummaryDto, 'walletBalance' | 'isolatedUsed'>>;
+
+/**
+ * Margin usable for a new entry. `realizedDelta` / `releasedIsolated` describe the
+ * position being closed first when the order flips direction.
+ */
+export function getEntryCapacity(
+  marginMode: MarginMode,
+  availableBalance: number,
+  account: EntryAccount | null | undefined,
+  realizedDelta = 0,
+  releasedIsolated = 0,
+): number {
+  if (account?.walletBalance === undefined || account.isolatedUsed === undefined) {
+    return availableBalance;
+  }
+  return calculateEntryMarginCapacity({
+    marginMode,
+    availableBalance,
+    walletBalance: account.walletBalance + realizedDelta,
+    isolatedUsed: account.isolatedUsed - releasedIsolated,
+  });
+}
+
 export interface OrderPreviewParams {
   symbol: SymbolCode;
   side: OrderSide;
@@ -134,7 +161,9 @@ export interface OrderPreviewParams {
   quantity: number;
   reduceOnly: boolean;
   availableBalance: number;
-  account?: Pick<AccountSummaryDto, 'crossEquity' | 'totalCrossMM'> | null;
+  account?:
+    | (Pick<AccountSummaryDto, 'crossEquity' | 'totalCrossMM'> & EntryAccount)
+    | null;
   currentPosition?: EnrichedPositionDto | null;
 }
 
@@ -217,6 +246,14 @@ export function calculateOrderPreview(params: OrderPreviewParams): OrderPreviewR
       ? currentPosition.leverage
       : leverage;
 
+  const entryCapacity = getEntryCapacity(
+    currentPosition && currentPosition.side === orderPosSide
+      ? currentPosition.marginMode
+      : marginMode,
+    availableBalance,
+    account,
+  );
+
   const notional = roundUsdt(price * quantity);
   const initialMargin = reduceOnly
     ? 0
@@ -234,7 +271,12 @@ export function calculateOrderPreview(params: OrderPreviewParams): OrderPreviewR
         effectiveLeverage,
         false,
       );
-      hasInsufficientMargin = requiredMargin > availableBalance + 1e-9;
+      // Opposite-side resting orders are capped on the re-opened remainder at fill time.
+      const restingCapacity =
+        currentPosition && currentPosition.side !== orderPosSide
+          ? availableBalance
+          : entryCapacity;
+      hasInsufficientMargin = requiredMargin > restingCapacity + 1e-9;
     } else if (!currentPosition || currentPosition.side === orderPosSide) {
       requiredMargin = calculateOrderLockedMargin(
         fillPrice,
@@ -242,7 +284,7 @@ export function calculateOrderPreview(params: OrderPreviewParams): OrderPreviewR
         effectiveLeverage,
         false,
       );
-      hasInsufficientMargin = requiredMargin > availableBalance + 1e-9;
+      hasInsufficientMargin = requiredMargin > entryCapacity + 1e-9;
     } else if (quantity > currentPosition.quantity + 1e-9) {
       const closeQty = currentPosition.quantity;
       const remQty = roundQuantity(symbol, quantity - closeQty);
@@ -272,7 +314,14 @@ export function calculateOrderPreview(params: OrderPreviewParams): OrderPreviewR
         leverage,
         false,
       );
-      hasInsufficientMargin = requiredMargin > postCloseAvailable + 1e-9;
+      const postCloseCapacity = getEntryCapacity(
+        marginMode,
+        postCloseAvailable,
+        account,
+        closePnl - closeFee,
+        currentPosition.isolatedMargin,
+      );
+      hasInsufficientMargin = requiredMargin > postCloseCapacity + 1e-9;
     }
   }
 
@@ -470,6 +519,7 @@ export interface ValidateOrderSubmissionParams {
   takeProfitPrice: number | null;
   stopLossPrice: number | null;
   availableBalance: number;
+  account?: EntryAccount | null;
   currentPosition?: EnrichedPositionDto | null;
 }
 
@@ -480,6 +530,7 @@ export function validateOrderSubmission(
     symbol,
     side,
     type,
+    marginMode,
     leverage,
     quantity,
     limitPrice,
@@ -488,6 +539,7 @@ export function validateOrderSubmission(
     takeProfitPrice,
     stopLossPrice,
     availableBalance,
+    account,
     currentPosition,
   } = params;
 
@@ -520,6 +572,13 @@ export function validateOrderSubmission(
     return {
       valid: false,
       reason: `최소 주문 수량은 ${spec.minQty} ${spec.baseAsset}입니다.`,
+    };
+  }
+
+  if (quantity > MAX_ORDER_QUANTITY || effectivePrice > MAX_ORDER_PRICE) {
+    return {
+      valid: false,
+      reason: '주문 수량 또는 가격이 허용 범위를 초과했습니다.',
     };
   }
 
@@ -626,6 +685,13 @@ export function validateOrderSubmission(
       currentPosition && currentPosition.side === intendedSide
         ? currentPosition.leverage
         : leverage;
+    const entryCapacity = getEntryCapacity(
+      currentPosition && currentPosition.side === intendedSide
+        ? currentPosition.marginMode
+        : marginMode,
+      availableBalance,
+      account,
+    );
 
     if (!isMarketable) {
       const requiredMargin = calculateOrderLockedMargin(
@@ -634,7 +700,12 @@ export function validateOrderSubmission(
         effectiveLeverage,
         false,
       );
-      if (requiredMargin > availableBalance + 1e-9) {
+      // Opposite-side resting orders are capped on the re-opened remainder at fill time.
+      const restingCapacity =
+        currentPosition && currentPosition.side !== intendedSide
+          ? availableBalance
+          : entryCapacity;
+      if (requiredMargin > restingCapacity + 1e-9) {
         return {
           valid: false,
           reason: '가용 증거금이 부족합니다 (Insufficient Margin).',
@@ -647,7 +718,7 @@ export function validateOrderSubmission(
           calculateInitialMargin(fillPrice, quantity, effectiveLeverage) +
             calculateFee(fillPrice, quantity, 'TAKER'),
         );
-        if (reqMargin > availableBalance + 1e-9) {
+        if (reqMargin > entryCapacity + 1e-9) {
           return {
             valid: false,
             reason: '가용 증거금이 부족합니다 (Insufficient Margin).',
@@ -680,7 +751,14 @@ export function validateOrderSubmission(
           calculateInitialMargin(fillPrice, remQty, leverage) +
             calculateFee(fillPrice, remQty, 'TAKER'),
         );
-        if (remReq > postCloseAvailable + 1e-9) {
+        const postCloseCapacity = getEntryCapacity(
+          marginMode,
+          postCloseAvailable,
+          account,
+          closePnl - closeFee,
+          currentPosition.isolatedMargin,
+        );
+        if (remReq > postCloseCapacity + 1e-9) {
           return {
             valid: false,
             reason: '가용 증거금이 부족합니다 (Insufficient Margin).',

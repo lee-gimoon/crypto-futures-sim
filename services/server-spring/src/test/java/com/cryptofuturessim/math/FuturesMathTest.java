@@ -510,6 +510,20 @@ class FuturesMathTest {
                     MarginMode.CROSS, 0.0, 1_000.0, 1_000.0, 0.0, 0.0
             ));
             assertThat(zero).isEqualTo(new FundingAllocationResult(0.0, 1_000.0, 0.0, 0.0));
+
+            // Wallet already below the floor: the debit is waived, never credited
+            FundingAllocationResult below = FuturesMath.allocateFundingPayment(new FundingAllocationInput(
+                    MarginMode.CROSS, -10.5, 9_945.071, 344.571, 0.0, 14_858.0
+            ));
+            assertThat(below).isEqualTo(new FundingAllocationResult(0.0, 9_945.071, 0.0, 0.0));
+        }
+
+        @Test
+        void isolatedEntryIsCappedByRealizedWalletWhileCrossUsesAvailableBalance() {
+            assertThat(FuturesMath.calculateEntryMarginCapacity(MarginMode.CROSS, 15_202.5, 9_952.5, 1_000.0))
+                    .isEqualTo(15_202.5);
+            assertThat(FuturesMath.calculateEntryMarginCapacity(MarginMode.ISOLATED, 15_202.5, 9_952.5, 1_000.0))
+                    .isEqualTo(8_952.5);
         }
     }
 

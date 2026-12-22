@@ -1,9 +1,11 @@
 import {
   DEFAULT_LEVERAGE,
   MAX_LEVERAGE,
+  MAX_ORDER_QUANTITY,
   MIN_LEVERAGE,
   SYMBOL_SPECS,
   calculateCrossLiquidationPrice,
+  calculateEntryMarginCapacity,
   calculateFee,
   calculateInitialMargin,
   calculateIsolatedLiquidationPrice,
@@ -154,13 +156,26 @@ export function evaluateProposalGuardrails(
 
     const refPrice = limitPrice ?? refMark;
 
+    const entryCapacity = Math.max(
+      0,
+      calculateEntryMarginCapacity({
+        marginMode,
+        availableBalance: account.availableBalance,
+        walletBalance: account.walletBalance,
+        isolatedUsed: account.isolatedUsed,
+      }),
+    );
+
     let quantity: number;
     if (rawOrder.quantity !== undefined && rawOrder.quantity > 0) {
-      quantity = Math.max(spec.minQty, roundQuantity(symbol, rawOrder.quantity));
+      quantity = Math.max(
+        spec.minQty,
+        roundQuantity(symbol, Math.min(MAX_ORDER_QUANTITY, rawOrder.quantity)),
+      );
     } else {
       const basePct =
         rawOrder.marginPercent ?? copilotPreference.defaultMarginPercent;
-      const targetMargin = Math.max(0, account.availableBalance * (basePct / 100));
+      const targetMargin = entryCapacity * (basePct / 100);
       const rawQty = refPrice > 0 ? (targetMargin * leverage) / refPrice : spec.minQty;
       quantity = Math.max(spec.minQty, roundQuantity(symbol, rawQty));
     }
@@ -265,7 +280,7 @@ export function evaluateProposalGuardrails(
     }
 
     const maxAllowedMargin = roundUsdt(
-      account.availableBalance * (copilotPreference.maxMarginPercent / 100),
+      entryCapacity * (copilotPreference.maxMarginPercent / 100),
     );
     if (!reduceOnly && estimatedMargin > maxAllowedMargin + 1e-6) {
       guardrailWarnings.push(
@@ -274,9 +289,9 @@ export function evaluateProposalGuardrails(
       requiresConfirmation = true;
     }
 
-    if (!reduceOnly && estimatedMargin > account.availableBalance + 1e-6) {
+    if (!reduceOnly && estimatedMargin > entryCapacity + 1e-6) {
       guardrailWarnings.push(
-        `가용 증거금(${account.availableBalance.toFixed(2)} USDT)이 부족할 수 있습니다.`,
+        `가용 증거금(${entryCapacity.toFixed(2)} USDT)이 부족할 수 있습니다.`,
       );
       requiresConfirmation = true;
     }

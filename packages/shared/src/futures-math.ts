@@ -185,6 +185,7 @@ export function calculateFundingFee(
  * following Binance USDT-M standard rules:
  * - Credits (+): always credited to walletBalance (isolatedMargin unchanged).
  * - CROSS debits (-): deducted from walletBalance, clamped at otherIsolatedUsed.
+ *   A wallet already below that floor is left as is; a debit never credits it.
  * - ISOLATED debits (-): deducted from free available balance first (bounded by
  *   crossWalletBalance so other positions' margins are never touched); any shortfall
  *   is deducted from this position's isolatedMargin (clamped at 0) and walletBalance.
@@ -219,7 +220,7 @@ export function allocateFundingPayment(
 
   if (params.marginMode === 'CROSS') {
     const walletBalanceAfter = roundUsdt(
-      Math.max(otherIsolatedUsed, walletBalance - cost),
+      Math.max(Math.min(otherIsolatedUsed, walletBalance), walletBalance - cost),
     );
     const actualAmount = roundUsdt(walletBalanceAfter - walletBalance);
     return {
@@ -259,6 +260,25 @@ export function allocateFundingPayment(
     isolatedMarginDelta,
     isolatedMarginAfter,
   };
+}
+
+/**
+ * Margin that may back a new entry. CROSS can use the whole available balance, which
+ * includes unrealized CROSS profit. ISOLATED margin is locked out of the wallet, so it
+ * is additionally capped by the realized crossWalletBalance (walletBalance - isolatedUsed).
+ * Not clamped at 0: callers compare it directly against the required margin.
+ */
+export function calculateEntryMarginCapacity(params: {
+  marginMode: MarginMode;
+  availableBalance: number;
+  walletBalance: number;
+  isolatedUsed: number;
+}): number {
+  if (params.marginMode === 'CROSS') return params.availableBalance;
+  return Math.min(
+    params.availableBalance,
+    roundUsdt(params.walletBalance - params.isolatedUsed),
+  );
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 import {
   calculateOrderPreview,
   calculateSliderOrderQuantity,
+  getEntryCapacity,
   notionalToQuantity,
   quantityToNotional,
   validateOrderSubmission,
@@ -1074,6 +1075,58 @@ describe('order-form-math', () => {
           stopLossPrice: 95_000.1,
           availableBalance: 10_000,
         }).valid,
+      ).toBe(false);
+    });
+  });
+
+  describe('ISOLATED entry cap', () => {
+    const account = makeAccount({ walletBalance: 9_952.5, availableBalance: 15_202.5 });
+    const order = {
+      symbol: 'ETHUSDT' as const,
+      side: 'BUY' as const,
+      type: 'MARKET' as const,
+      leverage: 1,
+      quantity: 4,
+      referencePrice: 3_400,
+      reduceOnly: false,
+      takeProfitPrice: null,
+      stopLossPrice: null,
+      availableBalance: 15_202.5,
+      account,
+    };
+
+    it('does not let ISOLATED orders use unrealized CROSS profit', () => {
+      expect(validateOrderSubmission({ ...order, marginMode: 'ISOLATED' }).valid).toBe(false);
+      expect(validateOrderSubmission({ ...order, marginMode: 'CROSS' }).valid).toBe(true);
+      expect(
+        calculateOrderPreview({ ...order, price: 3_400, marginMode: 'ISOLATED' })
+          .hasInsufficientMargin,
+      ).toBe(true);
+      expect(getEntryCapacity('ISOLATED', 15_202.5, account)).toBe(9_952.5);
+    });
+
+    it('caps the re-opened remainder of an ISOLATED flip', () => {
+      const flip = {
+        ...order,
+        side: 'SELL' as const,
+        marginMode: 'ISOLATED' as const,
+        availableBalance: 11_802.5,
+        account: makeAccount({ walletBalance: 9_950.8, isolatedUsed: 3_400 }),
+        currentPosition: makePosition({
+          symbol: 'ETHUSDT',
+          leverage: 1,
+          quantity: 1,
+          entryPrice: 3_400,
+          isolatedMargin: 3_400,
+        }),
+      };
+      expect(validateOrderSubmission({ ...flip, quantity: 4 }).valid).toBe(false);
+      expect(validateOrderSubmission({ ...flip, quantity: 3 }).valid).toBe(true);
+    });
+
+    it('rejects quantities beyond the order ceiling', () => {
+      expect(
+        validateOrderSubmission({ ...order, marginMode: 'CROSS', quantity: 2e303 }).valid,
       ).toBe(false);
     });
   });

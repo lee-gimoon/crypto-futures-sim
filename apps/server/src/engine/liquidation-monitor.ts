@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import {
+  calculateEntryMarginCapacity,
   calculateFee,
   calculateInitialMargin,
   calculateUnrealizedPnl,
@@ -221,7 +222,13 @@ export class LiquidationMonitor {
               calculateInitialMargin(limitPrice, execQty, effLev) +
                 calculateFee(limitPrice, execQty, 'MAKER'),
             );
-            hasEnoughMargin = availWithRelease + 1e-9 >= reqMargin;
+            const entryCapacity = calculateEntryMarginCapacity({
+              marginMode: (existingPos ?? order).marginMode as MarginMode,
+              availableBalance: availWithRelease,
+              walletBalance: snap.user.walletBalance,
+              isolatedUsed: snap.account.isolatedUsed,
+            });
+            hasEnoughMargin = entryCapacity + 1e-9 >= reqMargin;
           } else if (execQty > existingPos.quantity + 1e-9) {
             const closeQty = existingPos.quantity;
             const remQty = roundQuantity(symbol, execQty - closeQty);
@@ -257,7 +264,14 @@ export class LiquidationMonitor {
               calculateInitialMargin(limitPrice, remQty, order.leverage) +
                 calculateFee(limitPrice, remQty, 'MAKER'),
             );
-            hasEnoughMargin = postCloseAvail + 1e-9 >= remReq;
+            const postCloseCapacity = calculateEntryMarginCapacity({
+              marginMode: order.marginMode as MarginMode,
+              availableBalance: postCloseAvail,
+              walletBalance: snap.user.walletBalance + closePnl - closeFee,
+              isolatedUsed:
+                snap.account.isolatedUsed - existingPos.isolatedMargin,
+            });
+            hasEnoughMargin = postCloseCapacity + 1e-9 >= remReq;
           }
 
           if (!hasEnoughMargin) {
