@@ -66,6 +66,8 @@ const STEP2_SYSTEM_INSTRUCTION = [
   '  "preferenceParams": { "leverage": 10, "marginMode": "ISOLATED" },',
   '  "cancelOrderId": "order-id"',
   '}',
+  'UPDATE_TPSL의 tpSlParams에는 두 값을 모두 적으세요. 사용자가 바꾸라고 하지 않은 값은 해당 포지션의 현재 값을 그대로 넣고, null은 해제를 뜻합니다.',
+  'copilotPreference.requireStopLoss가 true이면 stopLossPrice를 null로 두거나 STOP_MARKET 주문을 취소하지 마세요.',
   'actionType에 해당하지 않는 파라미터 필드는 생략하세요. 단순 시황 질문이면 actionType을 "NO_TRADE"로 반환하세요.',
 ].join('\n');
 

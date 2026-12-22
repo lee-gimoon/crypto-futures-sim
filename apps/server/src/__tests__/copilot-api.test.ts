@@ -32,6 +32,7 @@ import type {
 import { buildApp } from '../app.js';
 import { loadConfig } from '../config.js';
 import { getPrisma } from '../db/prisma.js';
+import type { CopilotProvider, RawCopilotPlan } from '../copilot/provider-types.js';
 import { MarketHub } from '../market/market-hub.js';
 
 const execFileAsync = promisify(execFile);
@@ -674,5 +675,254 @@ describe('Copilot API & SSE integration tests', () => {
     } finally {
       await rlApp.close();
     }
+  });
+
+  describe('required stop loss', () => {
+    /** Runs one plan as if the AI had returned it, with auto-execute on. */
+    async function setup(nickname: string) {
+      const { cookie } = await registerUser(`${nickname}@test.local`, nickname);
+      const session = await createSession(cookie);
+      const setPreference = (payload: Record<string, unknown>) =>
+        app.inject({
+          method: 'PATCH',
+          url: '/api/copilot/preferences',
+          headers: { cookie },
+          payload,
+        });
+      await setPreference({ autoExecute: true });
+      const order = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { cookie },
+        payload: {
+          symbol: 'BTCUSDT',
+          side: 'BUY',
+          type: 'MARKET',
+          marginMode: 'ISOLATED',
+          leverage: 10,
+          quantity: 0.01,
+          takeProfitPrice: 100_000,
+          stopLossPrice: 92_000,
+        },
+      });
+      expect(order.statusCode).toBe(201);
+
+      let plan: RawCopilotPlan;
+      const provider: CopilotProvider = {
+        getRuntimeSource: () => 'MOCK_COPILOT',
+        getModelName: () => 'scripted',
+        analyzeAndPlan: async () => ({
+          content: 'scripted',
+          confidence: 'HIGH',
+          sources: [],
+          plan,
+        }),
+      };
+      const scriptedApp = await buildApp({
+        config: loadConfig({
+          ...process.env,
+          JWT_SECRET: 'test-copilot-jwt-secret-key-at-least-32-chars',
+          MARKET_MODE: 'mock',
+          NODE_ENV: 'test',
+          DATABASE_URL: dbUrl,
+        }),
+        logger: false,
+        prisma,
+        marketHub,
+        copilotProvider: provider,
+      });
+
+      const runPlan = async (params: Partial<RawCopilotPlan>) => {
+        plan = {
+          actionType: 'NO_TRADE',
+          symbol: 'BTCUSDT',
+          summary: 'AI 제안',
+          reason: 'AI 근거',
+          ...params,
+        };
+        const res = await scriptedApp.inject({
+          method: 'POST',
+          url: `/api/copilot/sessions/${session.id}/messages/stream`,
+          headers: { cookie },
+          payload: { content: 'BTC 정리해 줘' },
+        });
+        const ev = parseSseEvents(res.body).find((e) => e.type === 'message');
+        if (ev?.type !== 'message') throw new Error('Expected message');
+        return ev.message;
+      };
+      const execute = (messageId: string) =>
+        app.inject({
+          method: 'POST',
+          url: `/api/copilot/messages/${messageId}/execute`,
+          headers: { cookie },
+          payload: {},
+        });
+      const position = () => prisma.position.findFirstOrThrow();
+      const openTypes = async () =>
+        (await prisma.order.findMany({ where: { status: 'OPEN' } }))
+          .map((o) => o.type)
+          .sort();
+      const stopOrder = () =>
+        prisma.order.findFirstOrThrow({
+          where: { status: 'OPEN', type: 'STOP_MARKET' },
+        });
+      return { cookie, scriptedApp, setPreference, runPlan, execute, position, openTypes, stopOrder };
+    }
+
+    it('keeps the stop loss when the AI plan clears it', async () => {
+      const t = await setup('keepsl');
+      try {
+        const msg = await t.runPlan({
+          actionType: 'UPDATE_TPSL',
+          tpSlParams: { takeProfitPrice: 101_000, stopLossPrice: null },
+        });
+        expect(msg.actionStatus).toBe('EXECUTED');
+        expect(msg.actionProposal?.guardrailWarnings).toHaveLength(1);
+        expect(await t.position()).toMatchObject({
+          takeProfitPrice: 101_000,
+          stopLossPrice: 92_000,
+        });
+        expect(await t.openTypes()).toEqual(['STOP_MARKET', 'TAKE_PROFIT_MARKET']);
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
+
+    it('refuses to cancel the stop loss order, even when the user approves the card', async () => {
+      const t = await setup('cancelsl');
+      try {
+        const msg = await t.runPlan({
+          actionType: 'CANCEL_ORDER',
+          cancelOrderId: (await t.stopOrder()).id,
+        });
+        expect(msg.actionStatus).toBe('PENDING');
+        expect((await t.execute(msg.id)).statusCode).toBe(400);
+        expect((await t.position()).stopLossPrice).toBe(92_000);
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
+
+    it('cancels everything except the stop loss on CANCEL_ALL_ORDERS', async () => {
+      const t = await setup('cancelall');
+      try {
+        const limit = await app.inject({
+          method: 'POST',
+          url: '/api/orders',
+          headers: { cookie: t.cookie },
+          payload: {
+            symbol: 'BTCUSDT',
+            side: 'BUY',
+            type: 'LIMIT',
+            price: 80_000,
+            marginMode: 'ISOLATED',
+            leverage: 10,
+            quantity: 0.01,
+          },
+        });
+        expect(limit.statusCode).toBe(201);
+        const msg = await t.runPlan({ actionType: 'CANCEL_ALL_ORDERS' });
+        expect(msg.actionStatus).toBe('EXECUTED');
+        expect(await t.openTypes()).toEqual(['STOP_MARKET']);
+        expect((await t.position()).stopLossPrice).toBe(92_000);
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
+
+    it('applies the current setting to cards that were proposed while it was off', async () => {
+      const t = await setup('latecard');
+      try {
+        await t.setPreference({ autoExecute: false, requireStopLoss: false });
+        const clear = await t.runPlan({
+          actionType: 'UPDATE_TPSL',
+          tpSlParams: { takeProfitPrice: 101_000, stopLossPrice: null },
+        });
+        const unprotected = await t.runPlan({
+          actionType: 'PLACE_ORDER',
+          orderParams: { side: 'BUY', type: 'MARKET', quantity: 0.01 },
+        });
+        await t.setPreference({ requireStopLoss: true });
+        expect((await t.execute(clear.id)).statusCode).toBe(400);
+        expect((await t.execute(unprotected.id)).statusCode).toBe(400);
+        expect(await t.position()).toMatchObject({ quantity: 0.01, stopLossPrice: 92_000 });
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
+
+    it('never turns a reducing order into an unprotected entry', async () => {
+      const t = await setup('reduceonly');
+      try {
+        const msg = await t.runPlan({
+          actionType: 'PLACE_ORDER',
+          orderParams: { side: 'SELL', type: 'MARKET', quantity: 0.01 },
+        });
+        expect(msg.actionStatus).toBe('PENDING');
+        const closed = await app.inject({
+          method: 'POST',
+          url: '/api/positions/BTCUSDT/close',
+          headers: { cookie: t.cookie },
+          payload: {},
+        });
+        expect(closed.statusCode).toBe(200);
+        expect((await t.execute(msg.id)).statusCode).toBe(400);
+        expect(await prisma.position.count()).toBe(0);
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
+
+    it('still removes the stop loss when the setting is off', async () => {
+      const t = await setup('slallowed');
+      try {
+        await t.setPreference({ requireStopLoss: false });
+        await t.runPlan({
+          actionType: 'UPDATE_TPSL',
+          tpSlParams: { takeProfitPrice: 101_000, stopLossPrice: null },
+        });
+        expect(await t.position()).toMatchObject({
+          takeProfitPrice: 101_000,
+          stopLossPrice: null,
+        });
+        await t.runPlan({ actionType: 'CANCEL_ALL_ORDERS' });
+        expect(await t.openTypes()).toEqual([]);
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
+
+    it('picks the resting limit order, not the stop loss, when asked to cancel', async () => {
+      const t = await setup('picklimit');
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/orders',
+          headers: { cookie: t.cookie },
+          payload: {
+            symbol: 'BTCUSDT',
+            side: 'BUY',
+            type: 'LIMIT',
+            price: 80_000,
+            marginMode: 'ISOLATED',
+            leverage: 10,
+            quantity: 0.01,
+          },
+        });
+        // Re-creates the TP/SL orders so that they are newer than the limit order
+        const tpsl = await app.inject({
+          method: 'PATCH',
+          url: '/api/positions/BTCUSDT/tpsl',
+          headers: { cookie: t.cookie },
+          payload: { takeProfitPrice: 101_000, stopLossPrice: 91_000 },
+        });
+        expect(tpsl.statusCode).toBe(200);
+        const session = await createSession(t.cookie);
+        await sendStream(t.cookie, session.id, { content: 'BTC 미체결 취소해 줘' });
+        expect(await t.openTypes()).toEqual(['STOP_MARKET', 'TAKE_PROFIT_MARKET']);
+      } finally {
+        await t.scriptedApp.close();
+      }
+    });
   });
 });

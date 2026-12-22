@@ -131,7 +131,7 @@ export function evaluateProposalGuardrails(
   if (rawPlan.actionType === 'PLACE_ORDER' && rawPlan.orderParams) {
     const rawOrder = rawPlan.orderParams;
     const intendedSide: PositionSide = rawOrder.side === 'BUY' ? 'LONG' : 'SHORT';
-    const reduceOnly = rawOrder.reduceOnly ?? false;
+    let reduceOnly = rawOrder.reduceOnly ?? false;
     const orderType = rawOrder.type;
 
     const fallbackLeverage = Math.min(
@@ -193,6 +193,10 @@ export function evaluateProposalGuardrails(
     const isReducingOnly =
       reduceOnly ||
       (isOppositePosition && quantity <= existingPos.quantity + 1e-9);
+    if (isReducingOnly && copilotPreference.requireStopLoss) {
+      // Carries no SL, so it must not open a position if this one is gone by execution
+      reduceOnly = true;
+    }
 
     let takeProfitPrice: number | undefined;
     let stopLossPrice: number | undefined;
@@ -359,10 +363,30 @@ export function evaluateProposalGuardrails(
       rawPlan.tpSlParams.takeProfitPrice !== null
         ? roundPrice(symbol, rawPlan.tpSlParams.takeProfitPrice)
         : null;
-    const sl =
+    let sl =
       rawPlan.tpSlParams.stopLossPrice !== null
         ? roundPrice(symbol, rawPlan.tpSlParams.stopLossPrice)
         : null;
+    if (existingPos && sl === null && copilotPreference.requireStopLoss) {
+      const currentSl = existingPos.stopLossPrice;
+      const keepCurrent =
+        currentSl !== null &&
+        validateTpSlPrices(existingPos.side, refMark, null, currentSl).valid;
+      sl = keepCurrent
+        ? currentSl
+        : computeDefaultTpSl(
+            symbol,
+            existingPos.side,
+            refMark,
+            copilotPreference.defaultTakeProfitPercent,
+            copilotPreference.defaultStopLossPercent,
+          ).stopLossPrice;
+      guardrailWarnings.push(
+        keepCurrent
+          ? `손절 필수 설정이 켜져 있어 기존 손절가(${sl})를 유지합니다.`
+          : `손절 필수 설정이 켜져 있어 기본 비율로 손절가(${sl})를 설정합니다.`,
+      );
+    }
     if (existingPos) {
       const check = validateTpSlPrices(existingPos.side, refMark, tp, sl);
       if (!check.valid) {
@@ -374,6 +398,28 @@ export function evaluateProposalGuardrails(
       ...rawPlan,
       tpSlParams: { takeProfitPrice: tp, stopLossPrice: sl },
     };
+  }
+
+  if (copilotPreference.requireStopLoss) {
+    const stopOrders = accountSnapshot.openOrders.filter(
+      (o) => o.type === 'STOP_MARKET',
+    );
+    if (
+      rawPlan.actionType === 'CANCEL_ORDER' &&
+      stopOrders.some((o) => o.id === rawPlan.cancelOrderId)
+    ) {
+      guardrailWarnings.push(
+        '손절 필수 설정이 켜져 있어 코파일럿이 손절 주문을 취소할 수 없습니다. 설정을 끄거나 미체결 주문 목록에서 직접 취소해 주세요.',
+      );
+      requiresConfirmation = true;
+    } else if (
+      rawPlan.actionType === 'CANCEL_ALL_ORDERS' &&
+      stopOrders.some((o) => o.symbol === symbol)
+    ) {
+      guardrailWarnings.push(
+        '손절 필수 설정이 켜져 있어 손절 주문은 취소하지 않고 유지합니다.',
+      );
+    }
   }
 
   if (

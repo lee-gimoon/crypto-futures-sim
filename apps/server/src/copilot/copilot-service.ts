@@ -446,7 +446,11 @@ export class CopilotService {
         label: `자동 실행 정책에 따라 ${proposal.summary} 실행 중...`,
       });
       try {
-        const execOut = await this.actionExecutor.execute(userId, proposal);
+        const execOut = await this.actionExecutor.execute(
+          userId,
+          proposal,
+          await this.getPreference(userId),
+        );
         actionStatus = 'EXECUTED';
         actionResult = execOut.result;
         accountSnapshot = execOut.snapshot;
@@ -539,6 +543,7 @@ export class CopilotService {
         const execOut = await this.actionExecutor.execute(
           userId,
           dto.actionProposal,
+          await this.getPreference(userId),
           input,
         );
 
